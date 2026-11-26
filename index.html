@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ÖV-Simulator Schweiz</title>
+</head>
+<body>
+  <div id="map"></div>
+
+  <header class="panel" id="head">
+    <h1>ÖV-Simulator <span>Zugverkehr Schweiz</span></h1>
+    <p id="subtitle">Daten werden geladen …</p>
+    <div class="tiles">
+      <div class="tile"><b id="st-running">–</b><span>Züge unterwegs</span></div>
+      <div class="tile"><b id="st-punctual">–</b><span>pünktlich (&lt; 3 min)</span></div>
+      <div class="tile"><b id="st-mean">–</b><span>Ø Verspätung</span></div>
+      <div class="tile"><b id="st-cancelled">–</b><span>Ausfälle am Tag</span></div>
+    </div>
+    <ul class="legend" aria-label="Verspätung">
+      <li><i class="k0"></i>&lt; 1 min</li>
+      <li><i class="k1"></i>1–3 min</li>
+      <li><i class="k2"></i>3–6 min</li>
+      <li><i class="k3"></i>≥ 6 min</li>
+      <li><i class="kn"></i>keine Messung</li>
+    </ul>
+  </header>
+
+  <aside class="panel" id="side">
+    <section id="top">
+      <h2>Grösste Verspätungen jetzt</h2>
+      <ol id="top-list"></ol>
+    </section>
+    <section id="train" hidden>
+      <div class="train-head">
+        <span class="badge" id="tr-line"></span>
+        <div><b id="tr-dest"></b><small id="tr-meta"></small></div>
+        <button id="tr-close" title="Schliessen" aria-label="Schliessen">✕</button>
+      </div>
+      <div class="modes" role="group" aria-label="Kamera">
+        <button data-mode="free">Übersicht</button>
+        <button data-mode="follow">Verfolgen</button>
+        <button data-mode="ride">Mitfahren</button>
+      </div>
+      <p id="tr-status"></p>
+      <ol id="tr-stops"></ol>
+    </section>
+  </aside>
+
+  <footer class="panel" id="time">
+    <div class="controls">
+      <button id="play" aria-label="Wiedergabe">❚❚</button>
+      <div class="speeds" role="group" aria-label="Geschwindigkeit">
+        <button data-speed="1">1×</button>
+        <button data-speed="10">10×</button>
+        <button data-speed="60">60×</button>
+        <button data-speed="300">300×</button>
+      </div>
+      <output id="clock">--:--:--</output>
+      <div class="styles" role="group" aria-label="Kartenstil">
+        <button data-style="light">Karte</button>
+        <button data-style="imagery">Luftbild</button>
+      </div>
+    </div>
+    <div id="chart" title="">
+      <div class="chart-title">Anteil Züge mit ≥ 3 min Verspätung im Tagesverlauf</div>
+      <svg preserveAspectRatio="none"></svg>
+      <div id="chart-axis"></div>
+      <div id="chart-tip" hidden></div>
+    </div>
+  </footer>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

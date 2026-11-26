@@ -1,0 +1,424 @@
+import * as maplibregl from 'maplibre-gl';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import './style.css';
+import { Day, loadDay, loadNetwork } from './data';
+import { TrainState, activeTrains, dayProfile, delayClass, stateAt, trainFootprint } from './sim';
+
+const STYLES: Record<string, string> = {
+  light: 'https://vectortiles.geo.admin.ch/styles/ch.swisstopo.lightbasemap.vt/style.json',
+  imagery: 'https://vectortiles.geo.admin.ch/styles/ch.swisstopo.imagerybasemap.vt/style.json',
+};
+const TERRAIN_TILES = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp';
+const COLORS = ['#0aac23', '#fbb315', '#f18a59', '#dc3c3d'];
+const UNKNOWN = '#8c8c8c';
+const FONT = ['Frutiger Neue Condensed Bold'];
+const colorByClass: any = ['match', ['get', 'k'], 0, COLORS[0], 1, COLORS[1], 2, COLORS[2], 3, COLORS[3], UNKNOWN];
+
+type Mode = 'free' | 'follow' | 'ride';
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const params = new URLSearchParams(location.search);
+const empty: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
+
+// ------------------------------------------------------------------ Format
+
+const pad = (n: number) => String(n).padStart(2, '0');
+function clock(t: number, seconds = false): string {
+  t = ((Math.floor(t) % 86400) + 86400) % 86400;
+  const s = `${pad(Math.floor(t / 3600))}:${pad(Math.floor((t % 3600) / 60))}`;
+  return seconds ? `${s}:${pad(t % 60)}` : s;
+}
+function delayText(d: number | null): string {
+  if (d == null) return '–';
+  const m = Math.round(d / 60);
+  return m > 0 ? `+${m}′` : m < 0 ? `${m}′` : '±0′';
+}
+const dot = (d: number | null) => {
+  const k = delayClass(d);
+  return `<i class="dot k${k < 0 ? 'n' : k}"></i>`;
+};
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// -------------------------------------------------------------------- Karte
+
+maplibregl.setWorkerUrl(workerUrl);
+
+const map = new maplibregl.Map({
+  container: 'map',
+  style: STYLES.light,
+  center: [8.23, 46.82],
+  zoom: 7.3,
+  pitch: 40,
+  maxPitch: 85,
+  attributionControl: false,
+  fadeDuration: 0, // bewegte Beschriftungen sofort zeigen statt einblenden
+});
+map.addControl(new maplibregl.AttributionControl({
+  compact: true,
+  customAttribution: 'Schienennetz © BAV · Ist-Daten © opentransportdata.swiss · Gelände © Mapterhorn',
+}), 'bottom-right');
+map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
+
+/** Eigene Quellen und Ebenen; alle Kennungen beginnen mit "oev-". */
+function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCollection) {
+  map.addSource('oev-dem', { type: 'raster-dem', tiles: [TERRAIN_TILES], encoding: 'terrarium', tileSize: 512, maxzoom: 13 });
+  map.setTerrain({ source: 'oev-dem', exaggeration: 1.3 });
+  map.addSource('oev-net', { type: 'geojson', data: network });
+  map.addSource('oev-stops', { type: 'geojson', data: stops });
+  for (const id of ['oev-trains', 'oev-bodies', 'oev-ghost', 'oev-selected']) {
+    map.addSource(id, { type: 'geojson', data: empty });
+  }
+
+  map.addLayer({
+    id: 'oev-net', type: 'line', source: 'oev-net', filter: ['==', ['get', 'tram'], 0],
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': '#2b2b2b', 'line-opacity': 0.75,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.6, 12, 1.6, 16, 3],
+    },
+  });
+  map.addLayer({
+    id: 'oev-stops', type: 'circle', source: 'oev-stops', minzoom: 9,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 14, 5],
+      'circle-color': '#ffffff', 'circle-stroke-color': '#2b2b2b', 'circle-stroke-width': 1.5,
+    },
+  });
+  map.addLayer({
+    id: 'oev-stop-labels', type: 'symbol', source: 'oev-stops', minzoom: 11.5,
+    layout: { 'text-field': ['get', 'n'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, 1], 'text-anchor': 'top' },
+    paint: { 'text-color': '#191919', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 },
+  });
+  map.addLayer({
+    id: 'oev-ghost-line', type: 'line', source: 'oev-ghost', filter: ['==', ['geometry-type'], 'LineString'],
+    paint: { 'line-color': '#191919', 'line-width': 2, 'line-dasharray': [1, 1.5] },
+  });
+  map.addLayer({
+    id: 'oev-ghost', type: 'circle', source: 'oev-ghost', filter: ['==', ['geometry-type'], 'Point'],
+    paint: { 'circle-radius': 7, 'circle-color': 'rgba(255,255,255,0.5)', 'circle-stroke-color': '#191919', 'circle-stroke-width': 2 },
+  });
+  map.addLayer({
+    id: 'oev-bodies', type: 'fill-extrusion', source: 'oev-bodies', minzoom: 12,
+    paint: { 'fill-extrusion-color': colorByClass, 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-opacity': 0.95 },
+  });
+  map.addLayer({
+    id: 'oev-selected', type: 'circle', source: 'oev-selected',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 9, 14, 16],
+      'circle-color': 'rgba(255,255,255,0.25)', 'circle-stroke-color': '#191919', 'circle-stroke-width': 2.5,
+    },
+  });
+  map.addLayer({
+    id: 'oev-trains', type: 'circle', source: 'oev-trains',
+    layout: { 'circle-sort-key': ['get', 'k'] },
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 2.6, 10, 5, 14, 7],
+      'circle-color': colorByClass, 'circle-stroke-color': '#191919',
+      'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 6, 0.5, 10, 1.5],
+    },
+  });
+  map.addLayer({
+    id: 'oev-train-labels', type: 'symbol', source: 'oev-trains', minzoom: 9.5,
+    layout: { 'text-field': ['get', 'l'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, -1.1], 'text-anchor': 'bottom', 'text-optional': true },
+    paint: { 'text-color': '#191919', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 },
+  });
+}
+
+function setBaseStyle(name: string) {
+  map.setStyle(STYLES[name], {
+    // Eigene Quellen und Ebenen beim Stilwechsel übernehmen.
+    transformStyle: (prev, next) => {
+      if (!prev) return next;
+      const sources = { ...next.sources };
+      for (const [id, src] of Object.entries(prev.sources)) if (id.startsWith('oev-')) sources[id] = src;
+      const mine = prev.layers.filter((l) => l.id.startsWith('oev-')).map((l) => {
+        if (l.id !== 'oev-net') return l;
+        return { ...l, paint: { ...(l as any).paint, 'line-color': name === 'imagery' ? '#ffffff' : '#2b2b2b' } } as typeof l;
+      });
+      return { ...next, sources, layers: [...next.layers, ...mine], terrain: prev.terrain };
+    },
+  });
+  document.querySelectorAll<HTMLElement>('.styles button').forEach((b) => b.classList.toggle('on', b.dataset.style === name));
+}
+
+// -------------------------------------------------------------- Simulation
+
+let day: Day;
+let simT = 0;
+let speed = Number(params.get('speed')) || 10;
+let playing = true;
+let selected = -1;
+let mode: Mode = 'free';
+let camBearing = 0;
+let easeUntil = 0;
+let trains: TrainState[] = [];
+let profile: ReturnType<typeof dayProfile> = [];
+
+const src = (id: string) => map.getSource(id) as maplibregl.GeoJSONSource | undefined;
+
+function setSpeed(v: number) {
+  speed = v;
+  document.querySelectorAll<HTMLElement>('.speeds button').forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === v));
+}
+
+function setMode(m: Mode) {
+  mode = selected < 0 ? 'free' : m;
+  document.querySelectorAll<HTMLElement>('.modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  const s = selected >= 0 ? stateAt(day, selected, simT) : null;
+  if (!s) return;
+  if (mode === 'ride') {
+    if (speed > 10) setSpeed(1);
+    camBearing = s.bearing;
+    map.jumpTo({ center: [s.lon, s.lat], zoom: 16.2, pitch: 76, bearing: camBearing });
+  } else if (mode === 'follow') {
+    easeUntil = performance.now() + 650;
+    map.easeTo({ center: [s.lon, s.lat], zoom: Math.max(map.getZoom(), 12.5), duration: 600 });
+  }
+}
+
+function select(index: number, m: Mode = mode) {
+  selected = index;
+  stopKey = '';
+  $('train').hidden = index < 0;
+  $('top').hidden = index >= 0;
+  if (index < 0) { src('oev-ghost')?.setData(empty); src('oev-selected')?.setData(empty); }
+  setMode(index < 0 ? 'free' : m);
+  renderPanels();
+}
+
+function updateMap(dtReal: number) {
+  trains = activeTrains(day, simT);
+  src('oev-trains')?.setData({
+    type: 'FeatureCollection',
+    features: trains.map((s) => ({
+      type: 'Feature', id: s.index,
+      properties: { i: s.index, l: s.trip.l, k: delayClass(s.delay) },
+      geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+    })),
+  });
+
+  // Zugkörper als 3D-Quader, nur bei starker Vergrösserung und im Bildausschnitt.
+  const zoom = map.getZoom();
+  const bodies: GeoJSON.Feature[] = [];
+  if (zoom >= 12) {
+    const b = map.getBounds();
+    const mpp = (78271.5 * Math.cos((map.getCenter().lat * Math.PI) / 180)) / 2 ** zoom;
+    const width = Math.max(3.2, 5 * mpp);
+    for (const s of trains) {
+      if (!b.contains([s.lon, s.lat]) || bodies.length > 200) continue;
+      bodies.push({
+        type: 'Feature',
+        properties: { k: delayClass(s.delay), h: Math.max(4.3, width * 1.2) },
+        geometry: { type: 'Polygon', coordinates: [trainFootprint(day, s, width)] },
+      });
+    }
+  }
+  src('oev-bodies')?.setData({ type: 'FeatureCollection', features: bodies });
+
+  if (selected < 0) return;
+  const s = stateAt(day, selected, simT);
+  if (!s) { select(-1); return; }
+  src('oev-selected')?.setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } });
+
+  // "Geisterzug": wo der Zug laut Fahrplan jetzt wäre.
+  const plan = stateAt(day, selected, simT, true);
+  const far = plan && Math.hypot(plan.lon - s.lon, plan.lat - s.lat) > 1e-4;
+  src('oev-ghost')?.setData(plan && far ? {
+    type: 'FeatureCollection',
+    features: [
+      { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [plan.lon, plan.lat] } },
+      { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[s.lon, s.lat], [plan.lon, plan.lat]] } },
+    ],
+  } : empty);
+
+  if (mode === 'follow' && performance.now() > easeUntil) {
+    map.jumpTo({ center: [s.lon, s.lat] });
+  } else if (mode === 'ride') {
+    const turn = ((s.bearing - camBearing + 540) % 360) - 180;
+    camBearing += turn * Math.min(1, dtReal * 2.5);
+    // Blick etwas vor den Zug richten.
+    const ahead = 90 / 111_320, rad = (camBearing * Math.PI) / 180;
+    map.jumpTo({
+      center: [s.lon + (Math.sin(rad) * ahead) / Math.cos((s.lat * Math.PI) / 180), s.lat + Math.cos(rad) * ahead],
+      bearing: camBearing,
+    });
+  }
+}
+
+// ---------------------------------------------------------------- Anzeigen
+
+let stopKey = '';
+
+function renderPanels() {
+  if (!day) return;
+  const measured = trains.filter((s) => s.delay != null);
+  const punctual = measured.filter((s) => s.delay! < 180).length;
+  const mean = measured.reduce((a, s) => a + Math.max(0, s.delay!), 0) / (measured.length || 1);
+  $('st-running').textContent = String(trains.length);
+  $('st-punctual').textContent = measured.length ? `${((punctual / measured.length) * 100).toFixed(1)} %` : '–';
+  $('st-mean').textContent = measured.length ? `${(mean / 60).toFixed(1)} min` : '–';
+
+  if (selected < 0) {
+    const top = measured.slice().sort((a, b) => b.delay! - a.delay!).slice(0, 7);
+    $('top-list').innerHTML = top.map((s) => {
+      const dest = day.stops[s.trip.s[s.trip.s.length - 1]].n;
+      return `<li data-i="${s.index}"><span class="badge">${esc(s.trip.l)}</span>`
+        + `<span class="dest">${esc(dest)}</span><span class="delay">${dot(s.delay)}${delayText(s.delay)}</span></li>`;
+    }).join('') || '<li>Keine Züge unterwegs</li>';
+    return;
+  }
+
+  const s = stateAt(day, selected, simT);
+  if (!s) return;
+  const t = s.trip, n = t.s.length, name = (i: number) => esc(day.stops[t.s[i]].n);
+  $('tr-line').textContent = t.l;
+  $('tr-dest').textContent = `nach ${day.stops[t.s[n - 1]].n}`;
+  $('tr-meta').textContent = `${t.o} · Zug ${t.nr}${t.rt ? '' : ' · keine Messung'}`;
+  const eta = t.aa[s.nextStop] - simT;
+  $('tr-status').innerHTML = s.moving
+    ? `Nächster Halt: <b>${name(s.nextStop)}</b><small>Ankunft ${clock(t.aa[s.nextStop])} · in ${Math.max(1, Math.round(eta / 60))} min · `
+      + `${dot(s.delay)}${delayText(s.delay)}</small>`
+    : `Hält in <b>${name(s.nextStop)}</b><small>${s.nextStop < n - 1 ? `Abfahrt ${clock(t.ad[s.nextStop])}` : 'Endstation'} · `
+      + `${dot(s.delay)}${delayText(s.delay)}</small>`;
+
+  const key = `${selected}:${s.nextStop}:${s.moving}`;
+  if (key === stopKey) return;
+  stopKey = key;
+  $('tr-stops').innerHTML = t.s.map((_, i) => {
+    const last = i === n - 1;
+    const d = t.rt ? (last ? t.aa[i] - t.pa[i] : t.ad[i] - t.pd[i]) : null;
+    const cls = i < s.nextStop || (i === s.nextStop && !s.moving && !last && simT >= t.ad[i]) ? 'past' : i === s.nextStop ? 'next' : '';
+    return `<li class="${cls}"><time>${clock(last ? t.pa[i] : t.pd[i])}</time><span>${name(i)}</span>`
+      + `<span class="delay">${dot(d)}${delayText(d)}</span></li>`;
+  }).join('');
+}
+
+function buildChart() {
+  profile = dayProfile(day);
+  const svg = document.querySelector<SVGSVGElement>('#chart svg')!;
+  const share = (b: (typeof profile)[number]) => (b.running >= 20 ? b.late / b.running : 0);
+  const top = Math.max(0.1, Math.ceil(Math.max(...profile.map(share)) * 20) / 20);
+  const x = (t: number) => ((t - day.tMin) / (day.tMax - day.tMin)) * 1000;
+  const y = (v: number) => 100 - (v / top) * 96;
+  const pts = profile.map((b) => `${x(b.t).toFixed(1)},${y(share(b)).toFixed(1)}`).join(' L');
+  svg.setAttribute('viewBox', '0 0 1000 100');
+  svg.innerHTML = `<line class="grid" x1="0" x2="1000" y1="${y(top)}" y2="${y(top)}"/>`
+    + `<line class="grid" x1="0" x2="1000" y1="${y(top / 2)}" y2="${y(top / 2)}"/>`
+    + `<path class="area" d="M${x(profile[0].t)},100 L${pts} L${x(profile[profile.length - 1].t)},100 Z"/>`
+    + `<path class="line" d="M${pts}"/>`
+    + `<line class="grid" x1="0" x2="1000" y1="100" y2="100"/>`
+    + `<line class="hover" id="ch-hover" y1="0" y2="100" visibility="hidden"/><line class="head" id="ch-head" y1="0" y2="100"/>`;
+  document.querySelector('.chart-title')!.textContent =
+    `Anteil Züge mit ≥ 3 min Verspätung im Tagesverlauf (obere Linie: ${Math.round(top * 100)} %)`;
+
+  const axis = $('chart-axis');
+  axis.innerHTML = '';
+  for (let h = Math.ceil(day.tMin / 7200) * 7200; h <= day.tMax; h += 7200) {
+    if (x(h) > 20 && x(h) < 980) axis.insertAdjacentHTML('beforeend', `<span style="left:${x(h) / 10}%">${clock(h)}</span>`);
+  }
+
+  const chart = $('chart'), tip = $('chart-tip'), hover = document.getElementById('ch-hover')!;
+  const timeAt = (e: PointerEvent) => {
+    const r = svg.getBoundingClientRect();
+    const f = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    return { f, t: day.tMin + f * (day.tMax - day.tMin) };
+  };
+  const scrub = (e: PointerEvent) => { simT = timeAt(e).t; stopKey = ''; };
+  chart.addEventListener('pointerdown', (e) => { chart.setPointerCapture(e.pointerId); scrub(e); });
+  chart.addEventListener('pointermove', (e) => {
+    const { f, t } = timeAt(e);
+    if (e.buttons & 1) scrub(e);
+    const b = profile[Math.max(0, Math.min(profile.length - 1, Math.round((t - profile[0].t) / 300)))];
+    tip.hidden = false;
+    tip.style.left = `${f * 100}%`;
+    tip.textContent = `${clock(b.t)} · ${(share(b) * 100).toFixed(1)} % verspätet · ${b.running} Züge · Ø ${(b.mean / 60).toFixed(1)} min`;
+    hover.setAttribute('x1', String(f * 1000));
+    hover.setAttribute('x2', String(f * 1000));
+    hover.setAttribute('visibility', 'visible');
+  });
+  chart.addEventListener('pointerleave', () => { tip.hidden = true; hover.setAttribute('visibility', 'hidden'); });
+}
+
+// ----------------------------------------------------------------- Ablauf
+
+function wireUi() {
+  $('play').addEventListener('click', () => { playing = !playing; $('play').textContent = playing ? '❚❚' : '▶'; });
+  document.querySelectorAll<HTMLElement>('.speeds button').forEach((b) => b.addEventListener('click', () => setSpeed(Number(b.dataset.speed))));
+  document.querySelectorAll<HTMLElement>('.styles button').forEach((b) => b.addEventListener('click', () => setBaseStyle(b.dataset.style!)));
+  document.querySelectorAll<HTMLElement>('.modes button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode as Mode)));
+  $('tr-close').addEventListener('click', () => select(-1));
+  $('top-list').addEventListener('click', (e) => {
+    const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-i]');
+    if (li) select(Number(li.dataset.i), 'follow');
+  });
+  addEventListener('keydown', (e) => {
+    if (e.code === 'Space') { e.preventDefault(); $('play').click(); }
+    if (e.code === 'Escape') select(-1);
+  });
+
+  map.on('click', 'oev-trains', (e) => {
+    const i = e.features?.[0]?.properties?.i;
+    if (i != null) select(Number(i), mode === 'free' ? 'free' : mode);
+  });
+  map.on('mouseenter', 'oev-trains', () => { map.getCanvas().style.cursor = 'pointer'; });
+  map.on('mouseleave', 'oev-trains', () => { map.getCanvas().style.cursor = ''; });
+  // Wer die Karte selbst verschiebt, übernimmt die Kamera wieder.
+  map.on('dragstart', (e) => { if ((e as any).originalEvent && mode !== 'free') setMode('free'); });
+  document.querySelector('.styles button[data-style="light"]')!.classList.add('on');
+}
+
+async function start() {
+  const [network, index] = await Promise.all([
+    loadNetwork(),
+    fetch('data/index.json').then((r) => r.json()) as Promise<{ days: string[] }>,
+    new Promise<void>((resolve) => { map.once('load', () => resolve()); }),
+  ]);
+  const date = params.get('day') ?? index.days[index.days.length - 1];
+  day = await loadDay(date, network.raw);
+
+  const stops: GeoJSON.FeatureCollection = {
+    type: 'FeatureCollection',
+    features: day.stops.map((s) => ({ type: 'Feature', properties: { n: s.n }, geometry: { type: 'Point', coordinates: s.p } })),
+  };
+  addOverlay(network, stops);
+
+  const [y, m, d] = date.split('-');
+  const running = day.trips.filter((t) => !t.x).length;
+  $('subtitle').textContent = `Ist-Daten vom ${d}.${m}.${y} · ${running.toLocaleString('de-CH')} Fahrten`;
+  $('st-cancelled').textContent = String(day.trips.length - running);
+
+  // Start zur aktuellen Uhrzeit ("gestern um diese Zeit") oder ?t=HH:MM
+  const now = new Date();
+  const [hh, mm] = (params.get('t') ?? `${now.getHours()}:${now.getMinutes()}`).split(':').map(Number);
+  simT = Math.max(day.tMin, Math.min(day.tMax, hh * 3600 + (mm || 0) * 60));
+
+  wireUi();
+  setSpeed(speed);
+  buildChart();
+
+  let last = performance.now(), lastUi = 0;
+  const frame = (nowMs: number) => {
+    const dt = Math.min(0.25, (nowMs - last) / 1000);
+    last = nowMs;
+    if (playing) simT += dt * speed;
+    if (simT > day.tMax) simT = day.tMin;
+    updateMap(dt);
+    $('clock').textContent = clock(simT, true);
+    const head = document.getElementById('ch-head')!;
+    const hx = String(((simT - day.tMin) / (day.tMax - day.tMin)) * 1000);
+    head.setAttribute('x1', hx);
+    head.setAttribute('x2', hx);
+    if (nowMs - lastUi > 250) { lastUi = nowMs; renderPanels(); }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+
+  // Für Tests und zum Ausprobieren in der Konsole.
+  Object.assign(window, { oev: { map, day, select, setMode, setSpeed, setTime: (t: number) => { simT = t; }, trains: () => trains } });
+}
+
+start().catch((err) => {
+  console.error(err);
+  $('subtitle').textContent = `Fehler beim Laden: ${err.message}`;
+});

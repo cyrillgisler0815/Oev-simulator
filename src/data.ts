@@ -1,0 +1,152 @@
+// Laden der aufbereiteten Daten und Geometrie-Hilfen für Streckenabschnitte.
+
+export interface Stop { id: number; n: string; p: [number, number] }
+
+export interface Trip {
+  id: string;
+  l: string;            // Linie, z. B. "IC1"
+  c: string;            // Kategorie, z. B. "IC"
+  o: string;            // Betreiber
+  nr: string;           // Zugnummer
+  s: number[];          // Haltestellen-Indizes
+  pa: number[];         // Soll-Ankunft (Sekunden seit Mitternacht)
+  pd: number[];         // Soll-Abfahrt
+  pr: number[];         // Abschnitts-Indizes zwischen den Halten
+  da?: (number | null)[];
+  dd?: (number | null)[];
+  x?: 1;                // ganze Fahrt ausgefallen
+  // abgeleitet:
+  aa: number[];         // Ist-Ankunft
+  ad: number[];         // Ist-Abfahrt
+  rt: boolean;          // Echtzeitdaten vorhanden
+  start: number;
+  end: number;
+}
+
+export interface Path { xy: Float64Array; cum: Float64Array; len: number }
+
+export interface Day {
+  date: string;
+  stops: Stop[];
+  trips: Trip[];
+  path(pair: number, trip: Trip, seg: number): Path;
+  tMin: number;
+  tMax: number;
+}
+
+interface RawNetwork { edges: { p: number[]; o: string; t: number; g: string; tram?: 1 }[] }
+
+const DEG = Math.PI / 180;
+const M_PER_DEG = 111_320;
+
+/** Distanz in Metern (für kurze Strecken genügt die ebene Näherung). */
+export function metres(lon1: number, lat1: number, lon2: number, lat2: number): number {
+  const dx = (lon2 - lon1) * Math.cos(((lat1 + lat2) / 2) * DEG) * M_PER_DEG;
+  const dy = (lat2 - lat1) * M_PER_DEG;
+  return Math.hypot(dx, dy);
+}
+
+function makePath(xy: number[]): Path {
+  const n = xy.length / 2;
+  const cum = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    cum[i] = cum[i - 1] + metres(xy[2 * i - 2], xy[2 * i - 1], xy[2 * i], xy[2 * i + 1]);
+  }
+  return { xy: Float64Array.from(xy), cum, len: cum[n - 1] };
+}
+
+/** Punkt und Fahrtrichtung in Distanz d entlang eines Pfades. */
+export function pointAt(path: Path, d: number): { lon: number; lat: number; bearing: number } {
+  const { xy, cum } = path;
+  const n = cum.length;
+  d = Math.max(0, Math.min(path.len, d));
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (cum[mid] <= d) lo = mid; else hi = mid;
+  }
+  const span = cum[hi] - cum[lo] || 1;
+  const f = (d - cum[lo]) / span;
+  const x1 = xy[2 * lo], y1 = xy[2 * lo + 1], x2 = xy[2 * hi], y2 = xy[2 * hi + 1];
+  const bearing = Math.atan2((x2 - x1) * Math.cos(y1 * DEG), y2 - y1) / DEG;
+  return { lon: x1 + (x2 - x1) * f, lat: y1 + (y2 - y1) * f, bearing };
+}
+
+/** Stützpunkte des Pfades zwischen den Distanzen d0 < d1 (inklusive Endpunkte). */
+export function slice(path: Path, d0: number, d1: number): number[][] {
+  const out: number[][] = [];
+  const a = pointAt(path, d0), b = pointAt(path, d1);
+  out.push([a.lon, a.lat]);
+  for (let i = 0; i < path.cum.length; i++) {
+    if (path.cum[i] > d0 && path.cum[i] < d1) out.push([path.xy[2 * i], path.xy[2 * i + 1]]);
+  }
+  out.push([b.lon, b.lat]);
+  return out;
+}
+
+export async function loadNetwork(): Promise<GeoJSON.FeatureCollection & { raw: RawNetwork }> {
+  const raw: RawNetwork = await (await fetch('data/network.json')).json();
+  const features: GeoJSON.Feature[] = raw.edges.map((e) => {
+    const coords: number[][] = [];
+    for (let i = 0; i < e.p.length; i += 2) coords.push([e.p[i], e.p[i + 1]]);
+    return {
+      type: 'Feature',
+      properties: { tram: e.tram ?? 0, tracks: e.t },
+      geometry: { type: 'LineString', coordinates: coords },
+    };
+  });
+  return { type: 'FeatureCollection', features, raw };
+}
+
+export async function loadDay(date: string, net: RawNetwork): Promise<Day> {
+  const raw = await (await fetch(`data/day-${date}.json`)).json();
+  const stops: Stop[] = raw.stops;
+  const pairs: number[][] = raw.pairs;
+  const trips: Trip[] = raw.trips;
+
+  let tMin = Infinity, tMax = -Infinity;
+  for (const t of trips) {
+    const n = t.s.length;
+    t.rt = !!t.da;
+    t.aa = new Array(n);
+    t.ad = new Array(n);
+    let delay = 0, last = -Infinity;
+    for (let i = 0; i < n; i++) {
+      // Fehlende Messwerte mit der zuletzt bekannten Verspätung auffüllen
+      // und sicherstellen, dass die Zeiten nie rückwärts laufen.
+      delay = t.da?.[i] ?? delay;
+      t.aa[i] = last = Math.max(t.pa[i] + delay, last + (i ? 20 : 0));
+      delay = t.dd?.[i] ?? delay;
+      t.ad[i] = last = Math.max(t.pd[i] + delay, last);
+    }
+    t.start = Math.min(t.pd[0], t.ad[0]) - 30;
+    t.end = Math.max(t.pa[n - 1], t.aa[n - 1]) + 30;
+    if (!t.x) { tMin = Math.min(tMin, t.start); tMax = Math.max(tMax, t.end); }
+  }
+  trips.sort((a, b) => a.start - b.start);
+
+  const cache = new Map<number, Path>();
+  const path = (pair: number, trip: Trip, seg: number): Path => {
+    let p = cache.get(pair);
+    if (p) return p;
+    const xy: number[] = [];
+    for (const ref of pairs[pair]) {
+      const pts = net.edges[Math.abs(ref) - 1].p;
+      const m = pts.length / 2;
+      for (let k = xy.length ? 1 : 0; k < m; k++) {
+        const j = ref > 0 ? k : m - 1 - k;
+        xy.push(pts[2 * j], pts[2 * j + 1]);
+      }
+    }
+    if (xy.length < 4) {
+      // Keine Route im Netz gefunden: Luftlinie zwischen den Halten.
+      xy.length = 0;
+      xy.push(...stops[trip.s[seg]].p, ...stops[trip.s[seg + 1]].p);
+    }
+    p = makePath(xy);
+    cache.set(pair, p);
+    return p;
+  };
+
+  return { date: raw.date, stops, trips, path, tMin, tMax };
+}
