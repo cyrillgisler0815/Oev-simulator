@@ -93,27 +93,40 @@ export function activeTrains(day: Day, t: number, modes: boolean[] = [true, true
   return out;
 }
 
-const TRAIN_LENGTH: Record<string, number> = {
+export const TRAIN_LENGTH: Record<string, number> = {
   IC: 400, ICE: 400, EC: 300, TGV: 400, RJX: 300, RJ: 300, NJ: 300, IR: 300,
   RE: 200, PE: 150, S: 150, R: 100,
 };
 
+/** Länge des Fahrzeugs bzw. Zuges in Metern. */
+export function vehicleLength(trip: Trip): number {
+  return trip.m === 2 ? 18 : trip.m === 1 ? 42 : TRAIN_LENGTH[trip.c] ?? 120;
+}
+
+/** Mittellinie des Zuges vom Zugende zur Spitze als [lon, lat]-Folge, dem Gleisverlauf folgend. */
+export function trainLine(day: Day, s: TrainState, length = vehicleLength(s.trip)): number[][] {
+  const here: Path = day.path(s.trip.pr[s.seg], s.trip, s.seg);
+  const tail = s.dist - length;
+  if (tail >= 0) return slice(here, tail, s.dist);
+  if (s.seg > 0) {
+    const before = day.path(s.trip.pr[s.seg - 1], s.trip, s.seg - 1);
+    const line = slice(before, Math.max(0, before.len + tail), before.len);
+    return s.dist > 0 ? line.concat(slice(here, 0, s.dist).slice(1)) : line;
+  }
+  return slice(here, 0, Math.min(here.len, length)); // am Startbahnhof
+}
+
+/** Fahrtrichtung in Grad, gemittelt über die nächsten `ahead` Meter (ruhiger als die Momentanrichtung). */
+export function bearingAhead(day: Day, s: TrainState, ahead = 120): number {
+  const here: Path = day.path(s.trip.pr[s.seg], s.trip, s.seg);
+  const a = pointAt(here, s.dist), b = pointAt(here, Math.min(here.len, s.dist + ahead));
+  return b.lon === a.lon && b.lat === a.lat ? s.bearing
+    : (Math.atan2((b.lon - a.lon) * Math.cos((a.lat * Math.PI) / 180), b.lat - a.lat) * 180) / Math.PI;
+}
+
 /** Grundriss des Zuges als Polygon, das dem Gleisverlauf folgt. */
 export function trainFootprint(day: Day, s: TrainState, width: number): number[][] {
-  const length = s.trip.m === 2 ? 18 : s.trip.m === 1 ? 42 : TRAIN_LENGTH[s.trip.c] ?? 120;
-  const here: Path = day.path(s.trip.pr[s.seg], s.trip, s.seg);
-  let line: number[][];
-  const tail = s.dist - length;
-  if (tail >= 0) {
-    line = slice(here, tail, s.dist);
-  } else if (s.seg > 0) {
-    const before = day.path(s.trip.pr[s.seg - 1], s.trip, s.seg - 1);
-    line = slice(before, Math.max(0, before.len + tail), before.len);
-    if (s.dist > 0) line = line.concat(slice(here, 0, s.dist).slice(1));
-  } else {
-    line = slice(here, 0, Math.min(here.len, length)); // am Startbahnhof
-  }
-
+  const line = trainLine(day, s);
   const left: number[][] = [], right: number[][] = [];
   const kx = 1 / (111_320 * Math.cos((s.lat * Math.PI) / 180)), ky = 1 / 111_320;
   for (let i = 0; i < line.length; i++) {

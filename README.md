@@ -9,6 +9,10 @@
 - Region Bern: Trams (auf den echten Gleisen) und Busse (Luftlinie zwischen den Haltestellen) von Bernmobil, RBS und PostAuto.
 - Fahrzeugtyp mit Foto: für SBB-Züge aus der Jahresformation, sonst ein Symbolbild des Betreibers.
 - Filter Züge / Tram / Bus, Sprung Schweiz ↔ Bern.
+- 3D: Häuser mit echten Höhen (swisstopo), Gelände, Gleisbett mit Schienen, eigene 3D-Fahrzeuge (Wagen mit Fenstern,
+  Stirnscheibe und Lichtern, Lackierung nach Betreiber, Dach in Verspätungsfarbe).
+- Tageslicht nach Sonnenstand (live: jetzt, Replay: Uhrzeit des Tages) mit Dämmerung und Nachtlook, Fenster leuchten nachts.
+- «Mitfahren» ist eine Führerstandskamera: Augenhöhe auf der Zugspitze, Blick entlang der Strecke.
 - Zeitleiste mit Tagesverlauf der Verspätungen; Wiedergabe von 1× bis 300×.
 
 ## Starten

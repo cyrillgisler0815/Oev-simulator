@@ -3,7 +3,9 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import { Day, LivePayload, Trip, applyLive, loadDay, loadNetwork } from './data';
-import { Sample, TrainState, activeTrains, dayProfile, delayClass, sample, stateAt, trainFootprint } from './sim';
+import { Sample, TrainState, activeTrains, bearingAhead, dayProfile, delayClass, sample, stateAt, trainLine, vehicleLength } from './sim';
+import { Look, css, hex, lookAt, zurichOffsetMs } from './sun';
+import { Body, TrainLayer } from './train3d';
 
 const STYLES: Record<string, string> = {
   light: 'https://vectortiles.geo.admin.ch/styles/ch.swisstopo.lightbasemap.vt/style.json',
@@ -13,10 +15,22 @@ const TERRAIN_TILES = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp';
 const COLORS = ['#0aac23', '#fbb315', '#f18a59', '#dc3c3d'];
 const UNKNOWN = '#8c8c8c';
 const FONT = ['Frutiger Neue Condensed Bold'];
-const SKY = {
-  'sky-color': '#7fb2e5', 'horizon-color': '#e4edf3', 'fog-color': '#e4edf3',
+const skyFor = (look: { sky: string; horizon: string }) => ({
+  'sky-color': look.sky, 'horizon-color': look.horizon, 'fog-color': look.horizon,
   'sky-horizon-blend': 0.7, 'horizon-fog-blend': 0.7, 'fog-ground-blend': 0.3,
+});
+const BASE_URL = 'https://vectortiles.geo.admin.ch/tiles/ch.swisstopo.base.vt/v1.0.0/tiles.json';
+const trainLayer = new TrainLayer();
+
+// Farben der Fahrzeuge: [Sockel, Oberteil] je Betreiber, angelehnt an die Lackierungen.
+const LIVERY: Record<string, [string, string]> = {
+  SBB: ['#d71920', '#ececec'], 'BLS-bls': ['#8fc43f', '#e6e8e6'], THURBO: ['#6a2c91', '#e6e6ea'],
+  'SOB-sob': ['#e2622a', '#e8e6e4'], RBS: ['#e85b0e', '#ead6c8'], ZB: ['#c8102e', '#e8e8e8'],
+  RhB: ['#d4001a', '#d4001a'], 'SVB Auto': ['#c8102e', '#c8102e'], PAG: ['#ffcc00', '#ffcc00'],
+  'RBS Auto': ['#e85b0e', '#e85b0e'],
 };
+const DELAY_RGB = [...COLORS, UNKNOWN].map(hex);
+let look: Look = lookAt(Date.now(), 46.95, 7.44);
 const colorByClass: any = ['match', ['get', 'k'], 0, COLORS[0], 1, COLORS[1], 2, COLORS[2], 3, COLORS[3], UNKNOWN];
 
 type Mode = 'free' | 'follow' | 'ride';
@@ -76,7 +90,7 @@ const map = new maplibregl.Map({
   center: [8.23, 46.82],
   zoom: 7.3,
   pitch: 40,
-  maxPitch: 85,
+  maxPitch: 88,
   attributionControl: false,
   fadeDuration: 0, // bewegte Beschriftungen sofort zeigen statt einblenden
 });
@@ -92,18 +106,53 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
     map.addSource('oev-dem', { type: 'raster-dem', tiles: [TERRAIN_TILES], encoding: 'terrarium', tileSize: 512, maxzoom: 13 });
     map.setTerrain({ source: 'oev-dem', exaggeration: 1.3 });
   }
-  map.setSky(SKY);
+  map.setSky(skyFor(look));
   map.addSource('oev-net', { type: 'geojson', data: network });
   map.addSource('oev-stops', { type: 'geojson', data: stops });
-  for (const id of ['oev-trains', 'oev-bodies', 'oev-ghost', 'oev-selected']) {
+  if (online) map.addSource('oev-base', { type: 'vector', url: BASE_URL });
+  for (const id of ['oev-trains', 'oev-ghost', 'oev-selected']) {
     map.addSource(id, { type: 'geojson', data: empty });
   }
 
+  // Nachtabdunklung und 3D-Gebäude (Höhen aus den swisstopo-Vektorkacheln)
+  map.addLayer({ id: 'oev-night', type: 'background', paint: { 'background-color': '#080f26', 'background-opacity': look.night * 0.5 } });
+  if (online) map.addLayer({
+    id: 'oev-buildings', type: 'fill-extrusion', source: 'oev-base', 'source-layer': 'building', minzoom: 13.5,
+    paint: {
+      'fill-extrusion-color': ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 8], 0, '#d9d4cc', 40, '#cfd2d6', 120, '#c2c8d0'],
+      'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8],
+      'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+      'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, 0, 14.5, 0.95],
+      'fill-extrusion-vertical-gradient': true,
+    },
+  });
+  // Gleisbett und Schienen, in Metern skaliert (verdoppeln sich mit jeder Zoomstufe)
+  map.addLayer({
+    id: 'oev-ballast', type: 'line', source: 'oev-net', minzoom: 14.5,
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': '#b3ada3', 'line-opacity': 0.9, 'line-width': ['interpolate', ['exponential', 2], ['zoom'], 10, 0.07, 22, 280] },
+  });
+  map.addLayer({
+    id: 'oev-rails', type: 'line', source: 'oev-net', minzoom: 15.5,
+    layout: { 'line-join': 'round' },
+    paint: {
+      'line-color': '#5a5650', 'line-width': 1.1,
+      'line-offset': ['interpolate', ['exponential', 2], ['zoom'], 10, 0.0138, 22, 56.6],
+    },
+  });
+  map.addLayer({
+    id: 'oev-rails2', type: 'line', source: 'oev-net', minzoom: 15.5,
+    layout: { 'line-join': 'round' },
+    paint: {
+      'line-color': '#5a5650', 'line-width': 1.1,
+      'line-offset': ['interpolate', ['exponential', 2], ['zoom'], 10, -0.0138, 22, -56.6],
+    },
+  });
   map.addLayer({
     id: 'oev-net', type: 'line', source: 'oev-net', filter: ['==', ['get', 'tram'], 0],
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: {
-      'line-color': '#2b2b2b', 'line-opacity': 0.75,
+      'line-color': '#2b2b2b', 'line-opacity': ['interpolate', ['linear'], ['zoom'], 6, 0.75, 15, 0.75, 16.5, 0],
       'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.6, 12, 1.6, 16, 3],
     },
   });
@@ -137,10 +186,6 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
     paint: { 'circle-radius': 7, 'circle-color': 'rgba(255,255,255,0.5)', 'circle-stroke-color': '#191919', 'circle-stroke-width': 2 },
   });
   map.addLayer({
-    id: 'oev-bodies', type: 'fill-extrusion', source: 'oev-bodies', minzoom: 12,
-    paint: { 'fill-extrusion-color': colorByClass, 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-opacity': 0.95 },
-  });
-  map.addLayer({
     id: 'oev-selected', type: 'circle', source: 'oev-selected',
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 9, 14, 16],
@@ -156,8 +201,12 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
         6, 2.6, 10, ['case', ['>', ['get', 'm'], 0], 3.6, 5], 14, ['case', ['>', ['get', 'm'], 0], 5, 7]],
       'circle-color': colorByClass, 'circle-stroke-color': '#191919',
       'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 6, 0.5, 10, 1.5],
+      // Aus der Nähe übernehmen die 3D-Fahrzeuge; die Punkte bleiben unsichtbar anklickbar.
+      'circle-opacity': ['interpolate', ['linear'], ['zoom'], 14, 1, 15.5, 0],
+      'circle-stroke-opacity': ['interpolate', ['linear'], ['zoom'], 14, 1, 15.5, 0],
     },
   });
+  ensureBodies();
   if (online) map.addLayer({
     id: 'oev-train-labels', type: 'symbol', source: 'oev-trains', minzoom: 9.5,
     layout: { 'text-field': ['get', 'l'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, -1.1], 'text-anchor': 'bottom', 'text-optional': true },
@@ -168,6 +217,11 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
 let baseStyle = 'light';
 let styleBeforeRide = '';
 
+function ensureBodies() {
+  if (!map.getLayer('oev-bodies3d') && map.getLayer('oev-trains')) map.addLayer(trainLayer, 'oev-selected');
+}
+map.on('style.load', () => { if (map.getSource('oev-net')) ensureBodies(); });
+
 function setBaseStyle(name: string) {
   if (name === baseStyle || !online) return;
   baseStyle = name;
@@ -177,11 +231,11 @@ function setBaseStyle(name: string) {
       if (!prev) return next;
       const sources = { ...next.sources };
       for (const [id, src] of Object.entries(prev.sources)) if (id.startsWith('oev-')) sources[id] = src;
-      const mine = prev.layers.filter((l) => l.id.startsWith('oev-')).map((l) => {
+      const mine = prev.layers.filter((l) => l.id.startsWith('oev-') && l.id !== 'oev-bodies3d').map((l) => {
         if (!l.id.startsWith('oev-net')) return l;
         return { ...l, paint: { ...(l as any).paint, 'line-color': name === 'imagery' ? '#ffffff' : '#2b2b2b' } } as typeof l;
       });
-      return { ...next, sources, layers: [...next.layers, ...mine], terrain: prev.terrain, sky: SKY };
+      return { ...next, sources, layers: [...next.layers, ...mine], terrain: prev.terrain, sky: skyFor(look) as any };
     },
   });
   document.querySelectorAll<HTMLElement>('.styles button').forEach((b) => b.classList.toggle('on', b.dataset.style === name));
@@ -212,9 +266,23 @@ function setSpeed(v: number) {
   document.querySelectorAll<HTMLElement>('.speeds button').forEach((b) => b.classList.toggle('on', Number(b.dataset.speed) === v));
 }
 
+const DEFAULT_FOV = map.getVerticalFieldOfView();
+
+/** Kamera im Führerstand: Augenhöhe knapp über der Zugspitze, Blick entlang der Strecke. */
+function cabCamera(s: TrainState) {
+  const ground = map.queryTerrainElevation({ lng: s.lon, lat: s.lat }) ?? 0;
+  map.jumpTo(map.calculateCameraOptionsFromCameraLngLatAltRotation({ lng: s.lon, lat: s.lat }, ground + 3.7, camBearing, 85.5));
+}
+
 function setMode(m: Mode) {
   mode = selected < 0 ? 'free' : m;
-  if (mode !== 'ride' && styleBeforeRide) { setBaseStyle(styleBeforeRide); styleBeforeRide = ''; }
+  if (mode !== 'ride') {
+    if (styleBeforeRide) { setBaseStyle(styleBeforeRide); styleBeforeRide = ''; }
+    if (map.getVerticalFieldOfView() !== DEFAULT_FOV) {
+      map.setVerticalFieldOfView(DEFAULT_FOV);
+      map.jumpTo({ pitch: 55 });
+    }
+  }
   document.querySelectorAll<HTMLElement>('.modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
   const s = selected >= 0 ? stateAt(day, selected, simT) : null;
   if (!s) return;
@@ -222,8 +290,9 @@ function setMode(m: Mode) {
     // Beim Mitfahren wirkt das Luftbild am besten; danach zurück zum vorherigen Stil.
     if (!styleBeforeRide) { styleBeforeRide = baseStyle; setBaseStyle('imagery'); }
     if (speed > 10) setSpeed(1);
-    camBearing = s.bearing;
-    map.jumpTo({ center: [s.lon, s.lat], zoom: 16.2, pitch: 76, bearing: camBearing });
+    camBearing = bearingAhead(day, s);
+    map.setVerticalFieldOfView(64);
+    cabCamera(s);
   } else if (mode === 'follow') {
     easeUntil = performance.now() + 650;
     map.easeTo({ center: [s.lon, s.lat], zoom: Math.max(map.getZoom(), 12.5), duration: 600 });
@@ -254,22 +323,27 @@ function updateMap(dtReal: number) {
     })),
   });
 
-  // Zugkörper als 3D-Quader, nur bei starker Vergrösserung und im Bildausschnitt.
-  const bodies: GeoJSON.Feature[] = [];
-  if (zoom >= 12) {
+  // 3D-Fahrzeuge: nur im Bildausschnitt und bei genügender Vergrösserung.
+  const bodies: Body[] = [];
+  if (zoom >= 12.5) {
     const b = map.getBounds();
-    const mpp = (78271.5 * Math.cos((map.getCenter().lat * Math.PI) / 180)) / 2 ** zoom;
-    const width = Math.max(3.2, 5 * mpp);
+    const pad = 0.004;
     for (const s of trains) {
-      if (!b.contains([s.lon, s.lat]) || bodies.length > 300) continue;
+      if (s.lon < b.getWest() - pad || s.lon > b.getEast() + pad || s.lat < b.getSouth() - pad || s.lat > b.getNorth() + pad) continue;
+      if (bodies.length >= 260 || (mode === 'ride' && s.index === selected)) continue;
+      const trip = s.trip;
+      const [lower, upper] = (LIVERY[trip.o] ?? ['#9aa3ad', '#e4e6e8']).map(hex);
+      const k = delayClass(s.delay);
       bodies.push({
-        type: 'Feature',
-        properties: { k: delayClass(s.delay), h: Math.max(4.3, width * 1.2) },
-        geometry: { type: 'Polygon', coordinates: [trainFootprint(day, s, width)] },
+        line: trainLine(day, s, vehicleLength(trip)),
+        kind: trip.m === 2 ? 'bus' : trip.m === 1 ? 'tram' : 'rail',
+        lower, upper, accent: DELAY_RGB[k < 0 ? 4 : k],
       });
     }
   }
-  src('oev-bodies')?.setData({ type: 'FeatureCollection', features: bodies });
+  // Aus der Ferne etwas grösser und in Lackfarbe zeichnen, sonst werden Trams und Busse zu dunklen Strichen.
+  const farK = Math.max(0, Math.min(1, (16.5 - zoom) / 3));
+  trainLayer.setBodies(bodies, zoom < 13.5 ? 0.67 : zoom < 15 ? 1 : 1.7, 1 + 1.1 * farK, farK);
 
   if (selected < 0) return;
   const s = stateAt(day, selected, simT);
@@ -291,14 +365,36 @@ function updateMap(dtReal: number) {
   if (mode === 'follow' && performance.now() > easeUntil) {
     map.jumpTo({ center: [s.lon, s.lat] });
   } else if (mode === 'ride') {
-    const turn = ((s.bearing - camBearing + 540) % 360) - 180;
-    camBearing += turn * Math.min(1, dtReal * 2.5);
-    // Blick etwas vor den Zug richten.
-    const ahead = 90 / 111_320, rad = (camBearing * Math.PI) / 180;
-    map.jumpTo({
-      center: [s.lon + (Math.sin(rad) * ahead) / Math.cos((s.lat * Math.PI) / 180), s.lat + Math.cos(rad) * ahead],
-      bearing: camBearing,
-    });
+    const turn = ((bearingAhead(day, s) - camBearing + 540) % 360) - 180;
+    camBearing += turn * Math.min(1, dtReal * 3);
+    cabCamera(s);
+  }
+}
+
+// ------------------------------------------------------------------ Licht
+
+/** Sonne, Himmel und Nachtabdunklung passend zur Uhrzeit (live: jetzt, Replay: Uhrzeit des Tages). */
+function updateLook() {
+  const ms = live ? Date.now() : Date.parse(`${day.date}T00:00:00Z`) - zurichOffsetMs(day.date) + simT * 1000;
+  const c = map.getCenter();
+  look = lookAt(ms, c.lat, c.lng);
+  trainLayer.setLook(look);
+  const peak = Math.max(...look.sunColor, 0.001);
+  const day01 = 1 - look.night;
+  map.setLight({
+    // Farbe zu zwei Dritteln Richtung Weiss: tiefe Sonne und Mondlicht sollen die Häuser tönen, nicht einfärben.
+    anchor: 'map', color: css(look.sunColor.map((v) => 0.68 + 0.32 * (v / peak)) as [number, number, number]),
+    // Die Karte schattiert Flächen gegen die Lichtrichtung stark; mässige Stärke und höhere Sonne halten Häuser hell.
+    intensity: 0.2 + 0.26 * day01,
+    position: [1.5, look.azimuthDeg, 90 - Math.min(65, Math.max(30, look.altitudeDeg + 25))],
+  });
+  map.setSky(skyFor(look));
+  if (map.getLayer('oev-night')) map.setPaintProperty('oev-night', 'background-opacity', look.night * 0.5);
+  // Häuser bei Nacht abdunkeln (die Kartenbeleuchtung allein wirkt dafür zu schwach).
+  if (map.getLayer('oev-buildings')) {
+    const dim = (h: string) => css(hex(h).map((v) => v * (1 - 0.62 * look.night)) as [number, number, number]);
+    map.setPaintProperty('oev-buildings', 'fill-extrusion-color',
+      ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 8], 0, dim('#e2ded7'), 40, dim('#d8dbe0'), 120, dim('#ccd2da')]);
   }
 }
 
@@ -558,7 +654,7 @@ async function start() {
     liveClock = () => syncedT + (performance.now() - syncedAt) / 1000;
   }
 
-  let last = performance.now(), lastUi = 0;
+  let last = performance.now(), lastUi = 0, lastLook = -1e9;
   const frame = (nowMs: number) => {
     const dt = Math.min(0.25, (nowMs - last) / 1000);
     last = nowMs;
@@ -566,6 +662,7 @@ async function start() {
       if (playing) simT += dt * speed;
       if (simT > day.tMax) simT = day.tMin;
     }
+    if (nowMs - lastLook > 1500) { lastLook = nowMs; updateLook(); }
     updateMap(dt);
     $('clock').textContent = clock(simT, true);
     const head = document.getElementById('ch-head')!;
@@ -578,7 +675,7 @@ async function start() {
   requestAnimationFrame(frame);
 
   // Für Tests und zum Ausprobieren in der Konsole.
-  Object.assign(window, { oev: { map, day, live, select, setMode, setSpeed, setTime: (t: number) => { simT = t; }, trains: () => trains } });
+  Object.assign(window, { oev: { map, day, live, layer: trainLayer, updateLook, getLook: () => look, select, setMode, setSpeed, setTime: (t: number) => { simT = t; }, trains: () => trains } });
 }
 
 start().catch((err) => {
