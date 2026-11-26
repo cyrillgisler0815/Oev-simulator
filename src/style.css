@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --surface: rgba(25, 25, 25, 0.92);
   --ink: #f2f2f2;
   --ink-2: #b4b4b4;
@@ -12,6 +13,7 @@
   font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body, #map { margin: 0; height: 100%; }
 body { overflow: hidden; color: var(--ink); background: #191919; }
 button { font: inherit; color: inherit; background: none; border: 1px solid var(--hair);

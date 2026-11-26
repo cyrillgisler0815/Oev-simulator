@@ -62,9 +62,17 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 maplibregl.setWorkerUrl(workerUrl);
 
+// Wo fremde Server gesperrt sind (z. B. eingebettete Vorschau), läuft die App
+// ohne Kartenhintergrund, Gelände und Beschriftungen weiter.
+const online = await fetch(STYLES.light).then((r) => r.ok, () => false);
+const PLAIN_STYLE: maplibregl.StyleSpecification = {
+  version: 8, sources: {},
+  layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#eceef0' } }],
+};
+
 const map = new maplibregl.Map({
   container: 'map',
-  style: STYLES.light,
+  style: online ? STYLES.light : PLAIN_STYLE,
   center: [8.23, 46.82],
   zoom: 7.3,
   pitch: 40,
@@ -80,8 +88,10 @@ map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bott
 
 /** Eigene Quellen und Ebenen; alle Kennungen beginnen mit "oev-". */
 function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCollection) {
-  map.addSource('oev-dem', { type: 'raster-dem', tiles: [TERRAIN_TILES], encoding: 'terrarium', tileSize: 512, maxzoom: 13 });
-  map.setTerrain({ source: 'oev-dem', exaggeration: 1.3 });
+  if (online) {
+    map.addSource('oev-dem', { type: 'raster-dem', tiles: [TERRAIN_TILES], encoding: 'terrarium', tileSize: 512, maxzoom: 13 });
+    map.setTerrain({ source: 'oev-dem', exaggeration: 1.3 });
+  }
   map.setSky(SKY);
   map.addSource('oev-net', { type: 'geojson', data: network });
   map.addSource('oev-stops', { type: 'geojson', data: stops });
@@ -113,7 +123,7 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
       'circle-color': '#ffffff', 'circle-stroke-color': '#2b2b2b', 'circle-stroke-width': 1.5,
     },
   });
-  map.addLayer({
+  if (online) map.addLayer({
     id: 'oev-stop-labels', type: 'symbol', source: 'oev-stops', minzoom: 11.5, filter: ['==', ['get', 'm'], 0],
     layout: { 'text-field': ['get', 'n'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, 1], 'text-anchor': 'top' },
     paint: { 'text-color': '#191919', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 },
@@ -148,7 +158,7 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
       'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 6, 0.5, 10, 1.5],
     },
   });
-  map.addLayer({
+  if (online) map.addLayer({
     id: 'oev-train-labels', type: 'symbol', source: 'oev-trains', minzoom: 9.5,
     layout: { 'text-field': ['get', 'l'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, -1.1], 'text-anchor': 'bottom', 'text-optional': true },
     paint: { 'text-color': '#191919', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 },
@@ -159,7 +169,7 @@ let baseStyle = 'light';
 let styleBeforeRide = '';
 
 function setBaseStyle(name: string) {
-  if (name === baseStyle) return;
+  if (name === baseStyle || !online) return;
   baseStyle = name;
   map.setStyle(STYLES[name], {
     // Eigene Quellen und Ebenen beim Stilwechsel übernehmen.
@@ -464,7 +474,9 @@ async function start() {
 
   const [y, m, d] = date.split('-');
   const running = day.trips.filter((t) => !t.x).length;
-  $('subtitle').textContent = `Ist-Daten vom ${d}.${m}.${y} · ${running.toLocaleString('de-CH')} Fahrten`;
+  $('subtitle').textContent = `Ist-Daten vom ${d}.${m}.${y} · ${running.toLocaleString('de-CH')} Fahrten`
+    + (online ? '' : ' · Vorschau ohne Kartenhintergrund');
+  document.querySelector<HTMLElement>('.styles')!.hidden = !online;
   if (params.get('view') === 'bern') map.jumpTo({ center: [7.444, 46.948], zoom: 13.2, pitch: 55, bearing: 15 });
   $('st-cancelled').textContent = String(day.trips.length - running);
 
