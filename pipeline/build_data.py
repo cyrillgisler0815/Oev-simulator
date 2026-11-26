@@ -7,6 +7,7 @@ Quellen (alle frei nutzbar, Quellenangabe nötig):
                   (Soll- und Ist-Zeiten aller Fahrten eines Betriebstages)
   * Haltestellen: opentransportdata.swiss, Dienststellen-Verzeichnis (Koordinaten)
   * Fahrzeuge:    data.sbb.ch, Jahresformation (geplanter Fahrzeugtyp je Zugnummer)
+  * Bahnsteige:   data.sbb.ch, Perron (Mittelpunkt, Länge, Fläche je Perron)
 
 Ausgabe (public/data/):
   * network.json         Streckensegmente als Polylinien (WGS84)
@@ -35,6 +36,8 @@ import urllib.request
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
+
+import platforms
 
 NET_URL = "https://data.geo.admin.ch/ch.bav.schienennetz/schienennetz/schienennetz_2056_de.gpkg"
 IST_URL = "https://data.opentransportdata.swiss/dataset/ist-daten-v2/permalink"
@@ -219,7 +222,7 @@ class Network:
             idx = len(self.edges)
             self.edges.append({
                 "pts": simplify(pts, 1.5), "op": op, "tracks": tracks or 1,
-                "gauge": gauge, "tram": op in TRAM_OPERATORS, "len": ln,
+                "gauge": gauge, "tram": op in TRAM_OPERATORS, "len": ln, "a": a, "b": b,
             })
             tram = op in TRAM_OPERATORS
             self.adj[a].append((b, idx + 1, ln, tram))
@@ -535,7 +538,7 @@ def read_trips(ist_csv: Path, net: Network, points: dict):
 
 
 def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path,
-          gtfs_dir: Path | None = None, date: datetime | None = None) -> None:
+          gtfs_dir: Path | None = None, date: datetime | None = None, perron_json: Path | None = None) -> None:
     print("Lese Schienennetz …")
     net = Network(gpkg)
     print(f"  {len(net.node_xy)} Knoten, {len(net.edges)} Segmente")
@@ -627,6 +630,8 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
         } for e in net.edges],
     }
     dump(network, OUT / "network.json")
+    if perron_json:
+        platforms.build(net, stops, stop_idx, perron_json, OUT, lv95_to_wgs84)
 
     date = f"{day:%Y-%m-%d}"
     prefix = "schedule" if gtfs_dir else "day"
@@ -663,6 +668,7 @@ def main() -> None:
     ap.add_argument("--net", type=Path, help="Schienennetz-GeoPackage (sonst Download)")
     ap.add_argument("--stops", type=Path, help="Dienststellen-CSV (sonst Download)")
     ap.add_argument("--formation", type=Path, help="SBB-Jahresformation als CSV (sonst Download)")
+    ap.add_argument("--perron", type=Path, help="SBB-Perrondaten als JSON (sonst Download)")
     args = ap.parse_args()
     gpkg = args.net or download(NET_URL, CACHE / "schienennetz.gpkg")
     ist = None if args.gtfs else args.ist or download(IST_URL, CACHE / f"istdaten-{datetime.now():%Y-%m-%d}.csv")
@@ -673,7 +679,8 @@ def main() -> None:
         from zoneinfo import ZoneInfo
         date = (datetime.strptime(args.date, "%Y-%m-%d") if args.date
                 else datetime.now(ZoneInfo("Europe/Zurich")).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0))
-    build(ist, gpkg, stops, formation, args.gtfs, date)
+    perron = args.perron or download(platforms.PERRON_URL, CACHE / "perron.json")
+    build(ist, gpkg, stops, formation, args.gtfs, date, perron)
 
 
 if __name__ == "__main__":

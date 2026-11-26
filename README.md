@@ -11,6 +11,8 @@
 - Filter Züge / Tram / Bus, Sprung Schweiz ↔ Bern.
 - 3D: Häuser mit echten Höhen (swisstopo), Gelände, Gleisbett mit Schienen, eigene 3D-Fahrzeuge (Wagen mit Fenstern,
   Stirnscheibe und Lichtern, Lackierung nach Betreiber, Dach in Verspätungsfarbe).
+- Fahrzeugformen je Typ: Doppelstöcker, Lokomotive mit Wagen, Gliederzüge mit Faltenbalg, Türen, Drehgestelle, Stromabnehmer.
+- Bahnsteige mit Perrondächern: SBB-Bahnhöfe aus den Perrondaten (Lage, Länge, Fläche), übrige Haltestellen schematisch.
 - Tageslicht nach Sonnenstand (live: jetzt, Replay: Uhrzeit des Tages) mit Dämmerung und Nachtlook, Fenster leuchten nachts.
 - «Mitfahren» ist eine Führerstandskamera: Augenhöhe auf der Zugspitze, Blick entlang der Strecke.
 - Zeitleiste mit Tagesverlauf der Verspätungen; Wiedergabe von 1× bis 300×.
@@ -64,6 +66,7 @@ da die offenen Daten keine GPS-Positionen enthalten.
 | Haltestellen-Koordinaten | [Dienststellen](https://data.opentransportdata.swiss/dataset/service-point-v2), © opentransportdata.swiss |
 | Fahrzeugtyp je Zugnummer | [Jahresformation](https://data.sbb.ch/explore/dataset/jahresformation/), © SBB |
 | Fahrzeugfotos | Wikimedia Commons, Urheber und Lizenz je Bild in `public/data/vehicles.json` und in der App |
+| Bahnsteige | [Perron](https://data.sbb.ch/explore/dataset/perron/), © SBB |
 | Basiskarte, Luftbild | swisstopo Vector Tiles, © swisstopo |
 | Gelände | Mapterhorn, © Mapterhorn und Datenlieferanten |
 

@@ -3,9 +3,10 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
 import { Day, LivePayload, Trip, applyLive, loadDay, loadNetwork } from './data';
-import { Sample, TrainState, activeTrains, bearingAhead, dayProfile, delayClass, sample, stateAt, trainLine, vehicleLength } from './sim';
+import { Sample, TrainState, activeTrains, bearingAhead, dayProfile, delayClass, sample, stateAt, trainLine } from './sim';
 import { Look, css, hex, lookAt, zurichOffsetMs } from './sun';
 import { Body, TrainLayer } from './train3d';
+import { vehicle3d } from './vehicles3d';
 
 const STYLES: Record<string, string> = {
   light: 'https://vectortiles.geo.admin.ch/styles/ch.swisstopo.lightbasemap.vt/style.json',
@@ -22,13 +23,6 @@ const skyFor = (look: { sky: string; horizon: string }) => ({
 const BASE_URL = 'https://vectortiles.geo.admin.ch/tiles/ch.swisstopo.base.vt/v1.0.0/tiles.json';
 const trainLayer = new TrainLayer();
 
-// Farben der Fahrzeuge: [Sockel, Oberteil] je Betreiber, angelehnt an die Lackierungen.
-const LIVERY: Record<string, [string, string]> = {
-  SBB: ['#d71920', '#ececec'], 'BLS-bls': ['#8fc43f', '#e6e8e6'], THURBO: ['#6a2c91', '#e6e6ea'],
-  'SOB-sob': ['#e2622a', '#e8e6e4'], RBS: ['#e85b0e', '#ead6c8'], ZB: ['#c8102e', '#e8e8e8'],
-  RhB: ['#d4001a', '#d4001a'], 'SVB Auto': ['#c8102e', '#c8102e'], PAG: ['#ffcc00', '#ffcc00'],
-  'RBS Auto': ['#e85b0e', '#e85b0e'],
-};
 const DELAY_RGB = [...COLORS, UNKNOWN].map(hex);
 let look: Look = lookAt(Date.now(), 46.95, 7.44);
 const colorByClass: any = ['match', ['get', 'k'], 0, COLORS[0], 1, COLORS[1], 2, COLORS[2], 3, COLORS[3], UNKNOWN];
@@ -125,6 +119,22 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
       'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, 0, 14.5, 0.95],
       'fill-extrusion-vertical-gradient': true,
     },
+  });
+  // Bahnsteige und Perrondächer (SBB-Perrondaten, übrige Haltestellen schematisch)
+  map.addSource('oev-platforms', { type: 'geojson', data: 'data/platforms.json' });
+  map.addLayer({
+    id: 'oev-platforms', type: 'fill-extrusion', source: 'oev-platforms', minzoom: 14,
+    paint: {
+      'fill-extrusion-color': ['match', ['get', 'k'], 'r', '#8b949d', '#cdc8be'],
+      'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'],
+      'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 14, 0, 14.8, 0.92],
+    },
+  });
+  if (online) map.addLayer({
+    id: 'oev-platform-labels', type: 'symbol', source: 'oev-platforms', minzoom: 16.3,
+    filter: ['all', ['==', ['get', 'k'], 'p'], ['!=', ['get', 'n'], '']],
+    layout: { 'text-field': ['concat', 'Gleis ', ['get', 'n']], 'text-font': FONT, 'text-size': 11 },
+    paint: { 'text-color': '#191919', 'text-halo-color': '#ffffff', 'text-halo-width': 1.4 },
   });
   // Gleisbett und Schienen, in Metern skaliert (verdoppeln sich mit jeder Zoomstufe)
   map.addLayer({
@@ -331,14 +341,9 @@ function updateMap(dtReal: number) {
     for (const s of trains) {
       if (s.lon < b.getWest() - pad || s.lon > b.getEast() + pad || s.lat < b.getSouth() - pad || s.lat > b.getNorth() + pad) continue;
       if (bodies.length >= 260 || (mode === 'ride' && s.index === selected)) continue;
-      const trip = s.trip;
-      const [lower, upper] = (LIVERY[trip.o] ?? ['#9aa3ad', '#e4e6e8']).map(hex);
+      const { spec, livery } = vehicle3d(s.trip);
       const k = delayClass(s.delay);
-      bodies.push({
-        line: trainLine(day, s, vehicleLength(trip)),
-        kind: trip.m === 2 ? 'bus' : trip.m === 1 ? 'tram' : 'rail',
-        lower, upper, accent: DELAY_RGB[k < 0 ? 4 : k],
-      });
+      bodies.push({ line: trainLine(day, s, spec.length), spec, livery, accent: DELAY_RGB[k < 0 ? 4 : k] });
     }
   }
   // Aus der Ferne etwas grösser und in Lackfarbe zeichnen, sonst werden Trams und Busse zu dunklen Strichen.
