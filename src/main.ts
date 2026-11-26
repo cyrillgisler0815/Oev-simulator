@@ -2,8 +2,8 @@ import * as maplibregl from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
-import { Day, Trip, loadDay, loadNetwork } from './data';
-import { TrainState, activeTrains, dayProfile, delayClass, stateAt, trainFootprint } from './sim';
+import { Day, LivePayload, Trip, applyLive, loadDay, loadNetwork } from './data';
+import { Sample, TrainState, activeTrains, dayProfile, delayClass, sample, stateAt, trainFootprint } from './sim';
 
 const STYLES: Record<string, string> = {
   light: 'https://vectortiles.geo.admin.ch/styles/ch.swisstopo.lightbasemap.vt/style.json',
@@ -198,7 +198,11 @@ let mode: Mode = 'free';
 let camBearing = 0;
 let easeUntil = 0;
 let trains: TrainState[] = [];
-let profile: ReturnType<typeof dayProfile> = [];
+let profile: Sample[] = [];
+// Live-Modus: Uhr folgt der echten Zeit, Verspätungen kommen alle 30 s vom Server.
+let live = false;
+let liveSeries: Sample[] = [];
+let chartMin = 0, chartMax = 1;
 const modes = [true, true, true]; // Zug, Tram, Bus
 
 const src = (id: string) => map.getSource(id) as maplibregl.GeoJSONSource | undefined;
@@ -364,11 +368,19 @@ function renderPhoto(t: Trip) {
 let chartWired = false;
 
 function buildChart() {
-  profile = dayProfile(day, modes);
+  if (live) {
+    profile = liveSeries.length ? liveSeries : [sample(day, simT, modes)];
+    chartMin = profile[0].t;
+    chartMax = Math.max(profile[profile.length - 1].t, chartMin + 1800);
+  } else {
+    profile = dayProfile(day, modes);
+    chartMin = day.tMin;
+    chartMax = day.tMax;
+  }
   const svg = document.querySelector<SVGSVGElement>('#chart svg')!;
   const share = (b: (typeof profile)[number]) => (b.running >= 20 ? b.late / b.running : 0);
   const top = Math.max(0.1, Math.ceil(Math.max(...profile.map(share)) * 20) / 20);
-  const x = (t: number) => ((t - day.tMin) / (day.tMax - day.tMin)) * 1000;
+  const x = (t: number) => ((t - chartMin) / (chartMax - chartMin)) * 1000;
   const y = (v: number) => 100 - (v / top) * 96;
   const pts = profile.map((b) => `${x(b.t).toFixed(1)},${y(share(b)).toFixed(1)}`).join(' L');
   svg.setAttribute('viewBox', '0 0 1000 100');
@@ -379,11 +391,12 @@ function buildChart() {
     + `<line class="grid" x1="0" x2="1000" y1="100" y2="100"/>`
     + `<line class="hover" id="ch-hover" y1="0" y2="100" visibility="hidden"/><line class="head" id="ch-head" y1="0" y2="100"/>`;
   document.querySelector('.chart-title')!.textContent =
-    `Anteil Fahrzeuge mit ≥ 3 min Verspätung im Tagesverlauf (obere Linie: ${Math.round(top * 100)} %)`;
+    `Anteil Fahrzeuge mit ≥ 3 min Verspätung ${live ? 'seit Seitenaufruf' : 'im Tagesverlauf'} (obere Linie: ${Math.round(top * 100)} %)`;
 
   const axis = $('chart-axis');
   axis.innerHTML = '';
-  for (let h = Math.ceil(day.tMin / 7200) * 7200; h <= day.tMax; h += 7200) {
+  const tick = chartMax - chartMin > 21600 ? 7200 : chartMax - chartMin > 3600 ? 1800 : 600;
+  for (let h = Math.ceil(chartMin / tick) * tick; h <= chartMax; h += tick) {
     if (x(h) > 20 && x(h) < 980) axis.insertAdjacentHTML('beforeend', `<span style="left:${x(h) / 10}%">${clock(h)}</span>`);
   }
 
@@ -395,14 +408,14 @@ function buildChart() {
   const timeAt = (e: PointerEvent) => {
     const r = svg.getBoundingClientRect();
     const f = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-    return { f, t: day.tMin + f * (day.tMax - day.tMin) };
+    return { f, t: chartMin + f * (chartMax - chartMin) };
   };
-  const scrub = (e: PointerEvent) => { simT = timeAt(e).t; stopKey = ''; };
+  const scrub = (e: PointerEvent) => { if (live) return; simT = timeAt(e).t; stopKey = ''; };
   chart.addEventListener('pointerdown', (e) => { chart.setPointerCapture(e.pointerId); scrub(e); });
   chart.addEventListener('pointermove', (e) => {
     const { f, t } = timeAt(e);
     if (e.buttons & 1) scrub(e);
-    const b = profile[Math.max(0, Math.min(profile.length - 1, Math.round((t - profile[0].t) / 300)))];
+    const b = profile.reduce((best, p) => (Math.abs(p.t - t) < Math.abs(best.t - t) ? p : best), profile[0]);
     tip.hidden = false;
     tip.style.left = `${f * 100}%`;
     tip.textContent = `${clock(b.t)} · ${(share2(b) * 100).toFixed(1)} % verspätet · ${b.running} Fahrzeuge · Ø ${(b.mean / 60).toFixed(1)} min`;
@@ -456,14 +469,48 @@ function wireUi() {
   document.querySelector('.styles button[data-style="light"]')!.classList.add('on');
 }
 
+let liveClock = () => simT;
+
+async function fetchLive(): Promise<LivePayload | null> {
+  try {
+    const r = await fetch('api/live', { cache: 'no-store' });
+    if (!r.ok || !(r.headers.get('content-type') ?? '').includes('json')) return null;
+    return (await r.json()) as LivePayload;
+  } catch {
+    return null;
+  }
+}
+
+function liveSubtitle(p: LivePayload): string {
+  const at = new Date(p.feedTime * 1000).toLocaleTimeString('de-CH', { timeZone: 'Europe/Zurich' });
+  const matched = Object.keys(p.trips).length;
+  return `● Live · Verspätungen von ${at} · ${matched.toLocaleString('de-CH')} Fahrten mit Messung`;
+}
+
 async function start() {
   const [network, index] = await Promise.all([
     loadNetwork(),
-    fetch('data/index.json').then((r) => r.json()) as Promise<{ days: string[] }>,
+    fetch('data/index.json').then((r) => r.json()) as Promise<{ days: string[]; live?: string }>,
     new Promise<void>((resolve) => { map.once('load', () => resolve()); }),
   ]);
-  const date = params.get('day') ?? index.days[index.days.length - 1];
-  day = await loadDay(date, network.raw);
+  // Live-Modus, wenn ein heutiger Fahrplan vorliegt und der Server antwortet (sonst Replay).
+  const probe = index.live ? await fetchLive() : null;
+  const first = params.get('mode') === 'replay' ? null : probe;
+  live = !!first;
+  const date = live ? index.live! : params.get('day') ?? index.days[index.days.length - 1];
+  day = await loadDay(date, network.raw, live ? 'schedule' : 'day');
+  if (first) applyLive(day, first);
+  document.querySelectorAll<HTMLElement>('.runmode button').forEach((b) => {
+    b.classList.toggle('on', (b.dataset.run === 'live') === live);
+    b.hidden = b.dataset.run === 'live' && !probe;
+    b.addEventListener('click', () => {
+      const u = new URL(location.href);
+      u.searchParams.set('mode', b.dataset.run!);
+      location.href = u.toString();
+    });
+  });
+  $('play').hidden = live;
+  document.querySelector<HTMLElement>('.speeds')!.hidden = live;
   vehicles = await fetch('data/vehicles.json').then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
 
   const stops: GeoJSON.FeatureCollection = {
@@ -474,31 +521,55 @@ async function start() {
 
   const [y, m, d] = date.split('-');
   const running = day.trips.filter((t) => !t.x).length;
-  $('subtitle').textContent = `Ist-Daten vom ${d}.${m}.${y} · ${running.toLocaleString('de-CH')} Fahrten`
-    + (online ? '' : ' · Vorschau ohne Kartenhintergrund');
+  const suffix = online ? '' : ' · Vorschau ohne Kartenhintergrund';
+  $('subtitle').textContent = live ? liveSubtitle(first!) + suffix
+    : `Ist-Daten vom ${d}.${m}.${y} · ${running.toLocaleString('de-CH')} Fahrten${suffix}`;
   document.querySelector<HTMLElement>('.styles')!.hidden = !online;
   if (params.get('view') === 'bern') map.jumpTo({ center: [7.444, 46.948], zoom: 13.2, pitch: 55, bearing: 15 });
   $('st-cancelled').textContent = String(day.trips.length - running);
+  if (live) document.querySelector('#head h1 span')!.innerHTML = 'Live · Region Bern';
 
   // Start zur aktuellen Uhrzeit ("gestern um diese Zeit") oder ?t=HH:MM
   const now = new Date();
   const [hh, mm] = (params.get('t') ?? `${now.getHours()}:${now.getMinutes()}`).split(':').map(Number);
-  simT = Math.max(day.tMin, Math.min(day.tMax, hh * 3600 + (mm || 0) * 60));
+  simT = live ? first!.now : Math.max(day.tMin, Math.min(day.tMax, hh * 3600 + (mm || 0) * 60));
 
   wireUi();
   setSpeed(speed);
+  if (live) liveSeries.push(sample(day, simT, modes));
   buildChart();
+
+  if (live) {
+    let syncedAt = performance.now(), syncedT = first!.now;
+    setInterval(async () => {
+      const payload = await fetchLive();
+      if (!payload) { $('subtitle').textContent = 'Live-Server nicht erreichbar, zeige zuletzt bekannte Verspätungen'; return; }
+      applyLive(day, payload);
+      syncedAt = performance.now();
+      syncedT = payload.now;
+      simT = syncedT;
+      liveSeries.push(sample(day, simT, modes));
+      if (liveSeries.length > 720) liveSeries.shift();
+      $('subtitle').textContent = liveSubtitle(payload) + suffix;
+      stopKey = '';
+      buildChart();
+    }, 30_000);
+    // Zwischen zwei Abrufen läuft die Uhr in Echtzeit weiter.
+    liveClock = () => syncedT + (performance.now() - syncedAt) / 1000;
+  }
 
   let last = performance.now(), lastUi = 0;
   const frame = (nowMs: number) => {
     const dt = Math.min(0.25, (nowMs - last) / 1000);
     last = nowMs;
-    if (playing) simT += dt * speed;
-    if (simT > day.tMax) simT = day.tMin;
+    if (live) simT = liveClock(); else {
+      if (playing) simT += dt * speed;
+      if (simT > day.tMax) simT = day.tMin;
+    }
     updateMap(dt);
     $('clock').textContent = clock(simT, true);
     const head = document.getElementById('ch-head')!;
-    const hx = String(((simT - day.tMin) / (day.tMax - day.tMin)) * 1000);
+    const hx = String(Math.min(1000, ((simT - chartMin) / (chartMax - chartMin)) * 1000));
     head.setAttribute('x1', hx);
     head.setAttribute('x2', hx);
     if (nowMs - lastUi > 250) { lastUi = nowMs; renderPanels(); }
@@ -507,7 +578,7 @@ async function start() {
   requestAnimationFrame(frame);
 
   // Für Tests und zum Ausprobieren in der Konsole.
-  Object.assign(window, { oev: { map, day, select, setMode, setSpeed, setTime: (t: number) => { simT = t; }, trains: () => trains } });
+  Object.assign(window, { oev: { map, day, live, select, setMode, setSpeed, setTime: (t: number) => { simT = t; }, trains: () => trains } });
 }
 
 start().catch((err) => {

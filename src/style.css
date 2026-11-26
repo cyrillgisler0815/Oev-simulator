@@ -69,7 +69,9 @@ h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .train-head small { color: var(--ink-2); }
 .train-head .badge { font-size: 15px; padding: 3px 8px; }
 #tr-close { border: none; padding: 2px 6px; }
-.modes, .speeds, .styles { display: flex; gap: 4px; }
+.modes, .speeds, .styles, .runmode { display: flex; gap: 4px; }
+.runmode button[data-run='live']:not(.on) { color: var(--critical); }
+.runmode button.on[data-run='live'] { background: var(--critical); border-color: var(--critical); color: #fff; }
 .modes { margin: 10px 0; }
 .modes button { flex: 1; }
 #tr-status { margin: 0 0 8px; padding: 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.06); }

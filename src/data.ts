@@ -32,6 +32,7 @@ export interface Day {
   date: string;
   stops: Stop[];
   trips: Trip[];
+  byId: Map<string, Trip>;
   path(pair: number, trip: Trip, seg: number): Path;
   tMin: number;
   tMax: number;
@@ -87,6 +88,46 @@ export function slice(path: Path, d0: number, d1: number): number[][] {
   return out;
 }
 
+/** Ist-Zeiten aus Soll-Zeiten und Verspätungen. Fehlende Messwerte übernehmen die letzte bekannte Verspätung. */
+export function computeTimes(t: Trip): void {
+  const n = t.s.length;
+  t.rt = !!t.da;
+  t.aa = new Array(n);
+  t.ad = new Array(n);
+  // Vor der ersten Messung gilt der erste gemessene Wert (bereits durchfahrene Halte fehlen im Live-Feed).
+  let delay = [...(t.da ?? []), ...(t.dd ?? [])].find((v) => v != null) ?? 0;
+  let last = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const a = t.da?.[i], d = t.dd?.[i];
+    delay = a ?? delay;
+    t.aa[i] = last = Math.max(t.pa[i] + delay, last + (i ? 20 : 0));
+    delay = d ?? delay;
+    t.ad[i] = last = Math.max(t.pd[i] + delay, last);
+  }
+  t.start = Math.min(t.pd[0], t.ad[0]) - 30;
+  t.end = Math.max(t.pa[n - 1], t.aa[n - 1]) + 30;
+}
+
+export interface LivePayload {
+  date: string;
+  feedTime: number;
+  now: number;
+  cancelled: string[];
+  trips: Record<string, [(number | null)[], (number | null)[]]>;
+}
+
+/** Überträgt die Live-Verspätungen auf die Fahrten des heutigen Fahrplans. */
+export function applyLive(day: Day, live: LivePayload): number {
+  let matched = 0;
+  for (const t of day.trips) {
+    const u = live.trips[t.id];
+    if (u) { t.da = u[0]; t.dd = u[1]; matched++; } else { delete t.da; delete t.dd; }
+    computeTimes(t);
+  }
+  for (const id of live.cancelled) { const t = day.byId.get(id); if (t) t.x = 1; }
+  return matched;
+}
+
 export async function loadNetwork(): Promise<GeoJSON.FeatureCollection & { raw: RawNetwork }> {
   const raw: RawNetwork = await (await fetch('data/network.json')).json();
   const features: GeoJSON.Feature[] = raw.edges.map((e) => {
@@ -101,32 +142,20 @@ export async function loadNetwork(): Promise<GeoJSON.FeatureCollection & { raw: 
   return { type: 'FeatureCollection', features, raw };
 }
 
-export async function loadDay(date: string, net: RawNetwork): Promise<Day> {
-  const raw = await (await fetch(`data/day-${date}.json`)).json();
+export async function loadDay(date: string, net: RawNetwork, kind: 'day' | 'schedule' = 'day'): Promise<Day> {
+  const raw = await (await fetch(`data/${kind}-${date}.json`)).json();
   const stops: Stop[] = raw.stops;
   const pairs: number[][] = raw.pairs;
   const trips: Trip[] = raw.trips;
 
   let tMin = Infinity, tMax = -Infinity;
   for (const t of trips) {
-    const n = t.s.length;
-    t.rt = !!t.da;
-    t.aa = new Array(n);
-    t.ad = new Array(n);
-    let delay = 0, last = -Infinity;
-    for (let i = 0; i < n; i++) {
-      // Fehlende Messwerte mit der zuletzt bekannten Verspätung auffüllen
-      // und sicherstellen, dass die Zeiten nie rückwärts laufen.
-      delay = t.da?.[i] ?? delay;
-      t.aa[i] = last = Math.max(t.pa[i] + delay, last + (i ? 20 : 0));
-      delay = t.dd?.[i] ?? delay;
-      t.ad[i] = last = Math.max(t.pd[i] + delay, last);
-    }
-    t.start = Math.min(t.pd[0], t.ad[0]) - 30;
-    t.end = Math.max(t.pa[n - 1], t.aa[n - 1]) + 30;
+    computeTimes(t);
     if (!t.x) { tMin = Math.min(tMin, t.start); tMax = Math.max(tMax, t.end); }
   }
-  trips.sort((a, b) => a.start - b.start);
+  // Nach geplantem Start sortieren: bleibt stabil, auch wenn sich Verspätungen ändern.
+  trips.sort((a, b) => a.pd[0] - b.pd[0]);
+  const byId = new Map(trips.map((t) => [t.id, t]));
 
   const cache = new Map<number, Path>();
   const path = (pair: number, trip: Trip, seg: number): Path => {
@@ -151,5 +180,5 @@ export async function loadDay(date: string, net: RawNetwork): Promise<Day> {
     return p;
   };
 
-  return { date: raw.date, stops, trips, path, tMin, tMax };
+  return { date: raw.date, stops, trips, byId, path, tMin, tMax };
 }

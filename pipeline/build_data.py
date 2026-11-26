@@ -14,7 +14,8 @@ Ausgabe (public/data/):
   * index.json           Liste der vorhandenen Tage
 
 Aufruf:
-  python3 pipeline/build_data.py                 # neuester Tag, lädt Daten herunter
+  python3 pipeline/build_data.py                 # neuester Tag (Replay), lädt Daten herunter
+  python3 pipeline/build_data.py --gtfs DIR      # heutiger Fahrplan für den Live-Modus
   python3 pipeline/build_data.py --ist datei.csv --net netz.gpkg
 
 Nur Standardbibliothek, keine Abhängigkeiten.
@@ -370,6 +371,108 @@ def read_formations(path: Path) -> dict[str, tuple[str, str]]:
     return out
 
 
+def read_trips_gtfs(gtfs: Path, date: datetime, net: Network, points: dict):
+    """Liest den Fahrplan eines Tages aus dem statischen GTFS (ohne Ist-Zeiten).
+
+    Liefert dieselben Strukturen wie read_trips, die Fahrt-Kennung ist die GTFS-trip_id,
+    damit die Echtzeit-Verspätungen (GTFS-RT) später zugeordnet werden können.
+    """
+    ymd = f"{date:%Y%m%d}"
+    weekday = date.strftime("%A").lower()
+    operators = json.loads((Path(__file__).parent / "operators.json").read_text(encoding="utf-8"))
+    x0, y0, x1, y1 = LOCAL_BBOX
+
+    active: set[str] = set()
+    with open(gtfs / "calendar.txt", encoding="utf-8-sig", newline="") as fh:
+        for r in csv.DictReader(fh):
+            if r[weekday] == "1" and r["start_date"] <= ymd <= r["end_date"]:
+                active.add(r["service_id"])
+    with open(gtfs / "calendar_dates.txt", encoding="utf-8") as fh:
+        needle = f'"{ymd}"'
+        for line in fh:
+            if needle in line:
+                service, _, kind = (p.strip('"\r\n') for p in line.split(","))
+                (active.add if kind == "1" else active.discard)(service)
+    print(f"  {len(active)} Fahrplan-Gültigkeiten am {date:%d.%m.%Y}")
+
+    def mode_of(route_type: int) -> int | None:
+        if 100 <= route_type <= 117:
+            return 0
+        if route_type == 900:
+            return 1
+        if 700 <= route_type <= 715:
+            return 2
+        return None
+
+    routes = {}
+    with open(gtfs / "routes.txt", encoding="utf-8-sig", newline="") as fh:
+        for r in csv.DictReader(fh):
+            m = mode_of(int(r["route_type"]))
+            if m is not None:
+                routes[r["route_id"]] = (m, r["route_short_name"], r["route_desc"], r["agency_id"])
+
+    wanted: dict[str, tuple] = {}
+    with open(gtfs / "trips.txt", encoding="utf-8-sig", newline="") as fh:
+        for r in csv.DictReader(fh):
+            if r["service_id"] in active and r["route_id"] in routes:
+                m, short, desc, agency = routes[r["route_id"]]
+                wanted[r["trip_id"]] = (short, desc or short, operators.get(agency, agency), r["trip_short_name"], m)
+    print(f"  {len(wanted)} Fahrten (Zug, Tram, Bus) in Betrieb")
+
+    stop_info: dict[str, tuple] = {}
+    region: set[str] = set()
+    with open(gtfs / "stops.txt", encoding="utf-8-sig", newline="") as fh:
+        for r in csv.DictReader(fh):
+            if not r["didok"].isdigit():
+                continue
+            stop_info[r["stop_id"]] = (int(r["didok"]), r["stop_name"])
+            if x0 <= float(r["stop_lon"]) <= x1 and y0 <= float(r["stop_lat"]) <= y1:
+                region.add(r["stop_id"])
+
+    def secs(text: str) -> int:
+        h, m, sec = text.split(":")
+        return int(h) * 3600 + int(m) * 60 + int(sec)
+
+    raw: dict[str, list] = {}
+    meta: dict[str, tuple] = {}
+
+    def flush(tid: str | None, rows: list) -> None:
+        if tid is None or not rows:
+            return
+        short, cat, op, number, mode = wanted[tid]
+        if mode and sum(1 for r in rows if r[3] in region) < 2:
+            return  # Tram/Bus nur in der Region Bern
+        out = []
+        for seq, arr, dep, stop_id in sorted(rows):
+            bpuic, name = stop_info.get(stop_id, (None, ""))
+            if bpuic is None:
+                continue
+            node = net.bp_to_node.get(bpuic) if mode < 2 else None
+            if node is None and mode and bpuic in points:
+                node = f"sp:{bpuic}"
+            if node is None:
+                continue
+            out.append({"node": node, "name": name, "bp": bpuic, "pa": secs(arr), "pd": secs(dep),
+                        "da": None, "dd": None, "cancel": False})
+        if len(out) >= 2:
+            raw[tid] = out
+            meta[tid] = (short, cat, op, number, mode)
+
+    current, rows = None, []
+    with open(gtfs / "stop_times.txt", encoding="utf-8") as fh:
+        next(fh)
+        for line in fh:
+            tid = line[1:line.index('"', 1)]
+            if tid != current:
+                flush(current, rows)
+                current, rows = tid, []
+            if tid in wanted:
+                f = line.rstrip("\r\n").split('","')
+                rows.append((int(f[4].strip('"')), f[1].strip('"'), f[2].strip('"'), f[3]))
+    flush(current, rows)
+    return date, raw, meta
+
+
 def read_trips(ist_csv: Path, net: Network, points: dict):
     """Liest alle Zugfahrten sowie Tram- und Busfahrten der Region Bern.
 
@@ -431,15 +534,20 @@ def read_trips(ist_csv: Path, net: Network, points: dict):
     return day, raw, meta
 
 
-def build(ist_csv: Path, gpkg: Path, stops_csv: Path, formation_csv: Path) -> None:
+def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path,
+          gtfs_dir: Path | None = None, date: datetime | None = None) -> None:
     print("Lese Schienennetz …")
     net = Network(gpkg)
     print(f"  {len(net.node_xy)} Knoten, {len(net.edges)} Segmente")
 
-    print("Lese Ist-Daten …")
     points = read_service_points(stops_csv)
     formations = read_formations(formation_csv)
-    day, raw, meta = read_trips(ist_csv, net, points)
+    if gtfs_dir:
+        print("Lese Fahrplan (GTFS) …")
+        day, raw, meta = read_trips_gtfs(gtfs_dir, date, net, points)
+    else:
+        print("Lese Ist-Daten …")
+        day, raw, meta = read_trips(ist_csv, net, points)
     print(f"  {len(raw)} Fahrten am {day:%d.%m.%Y}, {len(formations)} Züge mit bekanntem Fahrzeugtyp")
 
     stops: list[dict] = []
@@ -521,14 +629,18 @@ def build(ist_csv: Path, gpkg: Path, stops_csv: Path, formation_csv: Path) -> No
     dump(network, OUT / "network.json")
 
     date = f"{day:%Y-%m-%d}"
-    dump({"date": date, "source": "© opentransportdata.swiss – Ist-Daten",
-          "stops": stops, "pairs": pairs, "trips": trips}, OUT / f"day-{date}.json")
+    prefix = "schedule" if gtfs_dir else "day"
+    dump({"date": date, "source": "© opentransportdata.swiss – " + ("Fahrplan" if gtfs_dir else "Ist-Daten"),
+          "stops": stops, "pairs": pairs, "trips": trips}, OUT / f"{prefix}-{date}.json")
 
     index_path = OUT / "index.json"
-    days = set(json.loads(index_path.read_text())["days"]) if index_path.exists() else set()
-    days = sorted(d for d in days | {date} if (OUT / f"day-{d}.json").exists())
-    dump({"days": days}, index_path)
-    for name in ("network.json", f"day-{date}.json"):
+    index = json.loads(index_path.read_text()) if index_path.exists() else {}
+    days = set(index.get("days", [])) | ({date} if not gtfs_dir else set())
+    index["days"] = sorted(d for d in days if (OUT / f"day-{d}.json").exists())
+    if gtfs_dir:
+        index["live"] = date  # Fahrplan des Tages für den Live-Modus
+    dump(index, index_path)
+    for name in ("network.json", f"{prefix}-{date}.json"):
         print(f"  {name}: {(OUT / name).stat().st_size / 1e6:.1f} MB")
 
 
@@ -546,15 +658,22 @@ def download(url: str, target: Path) -> Path:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ist", type=Path, help="Ist-Daten-CSV (sonst Download des neuesten Tages)")
+    ap.add_argument("--gtfs", type=Path, help="entpackter statischer GTFS-Fahrplan: baut den Fahrplan für den Live-Modus")
+    ap.add_argument("--date", help="Fahrplantag für --gtfs (JJJJ-MM-TT, Standard: heute, Zeitzone Zürich)")
     ap.add_argument("--net", type=Path, help="Schienennetz-GeoPackage (sonst Download)")
     ap.add_argument("--stops", type=Path, help="Dienststellen-CSV (sonst Download)")
     ap.add_argument("--formation", type=Path, help="SBB-Jahresformation als CSV (sonst Download)")
     args = ap.parse_args()
     gpkg = args.net or download(NET_URL, CACHE / "schienennetz.gpkg")
-    ist = args.ist or download(IST_URL, CACHE / f"istdaten-{datetime.now():%Y-%m-%d}.csv")
+    ist = None if args.gtfs else args.ist or download(IST_URL, CACHE / f"istdaten-{datetime.now():%Y-%m-%d}.csv")
     stops = args.stops or download(STOPS_URL, CACHE / "dienststellen.csv")
     formation = args.formation or download(FORMATION_URL, CACHE / "jahresformation.csv")
-    build(ist, gpkg, stops, formation)
+    date = None
+    if args.gtfs:
+        from zoneinfo import ZoneInfo
+        date = (datetime.strptime(args.date, "%Y-%m-%d") if args.date
+                else datetime.now(ZoneInfo("Europe/Zurich")).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0))
+    build(ist, gpkg, stops, formation, args.gtfs, date)
 
 
 if __name__ == "__main__":

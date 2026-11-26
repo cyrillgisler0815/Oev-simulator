@@ -21,6 +21,25 @@ npm run build      # Produktions-Build nach dist/
 
 URL-Parameter: `?t=07:40` (Startzeit), `?speed=60`, `?day=2026-11-25`.
 
+## Live-Betrieb
+
+Der Live-Modus zeigt den heutigen Fahrplan mit den aktuellen Verspätungen (GTFS-RT, alle 30 Sekunden).
+Er braucht einen kleinen Server, damit der API-Schlüssel nicht im Browser liegt:
+
+```bash
+pip install -r server/requirements.txt
+# Fahrplan von opentransportdata.swiss ("Timetable 2026 (GTFS)") entpacken, dann:
+python3 pipeline/build_data.py --gtfs /pfad/zum/entpackten/gtfs
+npm run build
+export OEV_API_KEY=...        # Schlüssel für GTFS-RT von api-manager.opentransportdata.swiss
+python3 server/live.py        # http://localhost:8787, schaltet automatisch auf Live
+```
+
+Ohne Server (z. B. auf GitHub Pages) läuft die App als Replay des letzten Ist-Daten-Tages.
+Mit `?mode=replay` lässt sich das auch bei laufendem Server erzwingen.
+Die Positionen sind in beiden Modi berechnet, weil die Schweiz keine Fahrzeugpositionen veröffentlicht.
+Der Fahrplan muss täglich neu gebaut werden (`--gtfs`).
+
 ## Daten aktualisieren
 
 ```bash
@@ -46,7 +65,7 @@ da die offenen Daten keine GPS-Positionen enthalten.
 
 ## Nächste Etappen
 
-1. Live-Betrieb mit GTFS-RT (braucht einen kostenlosen API-Schlüssel von opentransportdata.swiss und einen kleinen Proxy)
+1. Störungsmeldungen (GTFS-SA) und tatsächliche Wagenformation (Train Formation Service) einbinden
 2. Trams und Busse weiterer Städte; Busse auf dem Strassennetz statt Luftlinie
 3. Raum-Zeit-Würfel («3D-Fahrplan») und Vergleich mehrerer Tage
 4. Bahnhofsansicht mit Anschlüssen, Disponenten-Spiel
