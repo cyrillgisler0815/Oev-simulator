@@ -2,7 +2,7 @@ import * as maplibregl from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
-import { Day, loadDay, loadNetwork } from './data';
+import { Day, Trip, loadDay, loadNetwork } from './data';
 import { TrainState, activeTrains, dayProfile, delayClass, stateAt, trainFootprint } from './sim';
 
 const STYLES: Record<string, string> = {
@@ -20,6 +20,20 @@ const SKY = {
 const colorByClass: any = ['match', ['get', 'k'], 0, COLORS[0], 1, COLORS[1], 2, COLORS[2], 3, COLORS[3], UNKNOWN];
 
 type Mode = 'free' | 'follow' | 'ride';
+
+interface Vehicle { name: string; photo?: string; page?: string; author?: string; licence?: string }
+let vehicles: Record<string, Vehicle> = {};
+// Ohne Fahrzeugtyp in den Daten: typisches Fahrzeug des Betreibers als Symbolbild.
+const OPERATOR_VEHICLE: Record<string, string> = {
+  'BLS-bls': 'bls', THURBO: 'thurbo', 'SOB-sob': 'sob', RBS: 'rbs', ZB: 'zb', RhB: 'rhb',
+};
+function vehicleOf(t: Trip): { v: Vehicle; exact: boolean } | null {
+  const key = t.v ?? (t.m === 1 ? 'tram_bern' : t.m === 2
+    ? (t.o === 'PAG' ? 'postauto' : t.o === 'RBS Auto' ? 'bus_rbs' : 'bus_bern')
+    : OPERATOR_VEHICLE[t.o]);
+  const v = key ? vehicles[key] : undefined;
+  return v ? { v, exact: !!t.v } : null;
+}
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const params = new URLSearchParams(location.search);
@@ -84,14 +98,23 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
     },
   });
   map.addLayer({
-    id: 'oev-stops', type: 'circle', source: 'oev-stops', minzoom: 9,
+    id: 'oev-net-tram', type: 'line', source: 'oev-net', filter: ['==', ['get', 'tram'], 1], minzoom: 10.5,
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': '#2b2b2b', 'line-opacity': 0.6, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.6, 16, 2] },
+  });
+  map.addLayer({
+    id: 'oev-stops-local', type: 'circle', source: 'oev-stops', minzoom: 13, filter: ['>', ['get', 'm'], 0],
+    paint: { 'circle-radius': 3, 'circle-color': '#ffffff', 'circle-stroke-color': '#2b2b2b', 'circle-stroke-width': 1 },
+  });
+  map.addLayer({
+    id: 'oev-stops', type: 'circle', source: 'oev-stops', minzoom: 9, filter: ['==', ['get', 'm'], 0],
     paint: {
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 1.5, 14, 5],
       'circle-color': '#ffffff', 'circle-stroke-color': '#2b2b2b', 'circle-stroke-width': 1.5,
     },
   });
   map.addLayer({
-    id: 'oev-stop-labels', type: 'symbol', source: 'oev-stops', minzoom: 11.5,
+    id: 'oev-stop-labels', type: 'symbol', source: 'oev-stops', minzoom: 11.5, filter: ['==', ['get', 'm'], 0],
     layout: { 'text-field': ['get', 'n'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, 1], 'text-anchor': 'top' },
     paint: { 'text-color': '#191919', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 },
   });
@@ -118,7 +141,9 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
     id: 'oev-trains', type: 'circle', source: 'oev-trains',
     layout: { 'circle-sort-key': ['get', 'k'] },
     paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 2.6, 10, 5, 14, 7],
+      // Trams und Busse etwas kleiner als Züge
+      'circle-radius': ['interpolate', ['linear'], ['zoom'],
+        6, 2.6, 10, ['case', ['>', ['get', 'm'], 0], 3.6, 5], 14, ['case', ['>', ['get', 'm'], 0], 5, 7]],
       'circle-color': colorByClass, 'circle-stroke-color': '#191919',
       'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 6, 0.5, 10, 1.5],
     },
@@ -143,7 +168,7 @@ function setBaseStyle(name: string) {
       const sources = { ...next.sources };
       for (const [id, src] of Object.entries(prev.sources)) if (id.startsWith('oev-')) sources[id] = src;
       const mine = prev.layers.filter((l) => l.id.startsWith('oev-')).map((l) => {
-        if (l.id !== 'oev-net') return l;
+        if (!l.id.startsWith('oev-net')) return l;
         return { ...l, paint: { ...(l as any).paint, 'line-color': name === 'imagery' ? '#ffffff' : '#2b2b2b' } } as typeof l;
       });
       return { ...next, sources, layers: [...next.layers, ...mine], terrain: prev.terrain, sky: SKY };
@@ -164,6 +189,7 @@ let camBearing = 0;
 let easeUntil = 0;
 let trains: TrainState[] = [];
 let profile: ReturnType<typeof dayProfile> = [];
+const modes = [true, true, true]; // Zug, Tram, Bus
 
 const src = (id: string) => map.getSource(id) as maplibregl.GeoJSONSource | undefined;
 
@@ -201,25 +227,27 @@ function select(index: number, m: Mode = mode) {
 }
 
 function updateMap(dtReal: number) {
-  trains = activeTrains(day, simT);
+  trains = activeTrains(day, simT, modes);
+  const zoom = map.getZoom();
+  // Trams und Busse erst ab mittlerer Vergrösserung zeigen, sonst verdecken sie Bern.
+  const shown = zoom >= 9.5 ? trains : trains.filter((s) => !s.trip.m || s.index === selected);
   src('oev-trains')?.setData({
     type: 'FeatureCollection',
-    features: trains.map((s) => ({
+    features: shown.map((s) => ({
       type: 'Feature', id: s.index,
-      properties: { i: s.index, l: s.trip.l, k: delayClass(s.delay) },
+      properties: { i: s.index, l: s.trip.l, k: delayClass(s.delay), m: s.trip.m ?? 0 },
       geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
     })),
   });
 
   // Zugkörper als 3D-Quader, nur bei starker Vergrösserung und im Bildausschnitt.
-  const zoom = map.getZoom();
   const bodies: GeoJSON.Feature[] = [];
   if (zoom >= 12) {
     const b = map.getBounds();
     const mpp = (78271.5 * Math.cos((map.getCenter().lat * Math.PI) / 180)) / 2 ** zoom;
     const width = Math.max(3.2, 5 * mpp);
     for (const s of trains) {
-      if (!b.contains([s.lon, s.lat]) || bodies.length > 200) continue;
+      if (!b.contains([s.lon, s.lat]) || bodies.length > 300) continue;
       bodies.push({
         type: 'Feature',
         properties: { k: delayClass(s.delay), h: Math.max(4.3, width * 1.2) },
@@ -288,7 +316,8 @@ function renderPanels() {
   const t = s.trip, n = t.s.length, name = (i: number) => esc(day.stops[t.s[i]].n);
   $('tr-line').textContent = t.l;
   $('tr-dest').textContent = `nach ${day.stops[t.s[n - 1]].n}`;
-  $('tr-meta').textContent = `${t.o} · Zug ${t.nr}${t.rt ? '' : ' · keine Messung'}`;
+  const kind = t.m === 1 ? 'Tram' : t.m === 2 ? 'Bus' : `Zug ${t.nr}`;
+  $('tr-meta').textContent = `${t.o} · ${kind}${t.rt ? '' : ' · keine Messung'}`;
   const eta = t.aa[s.nextStop] - simT;
   $('tr-status').innerHTML = s.moving
     ? `Nächster Halt: <b>${name(s.nextStop)}</b><small>Ankunft ${clock(t.aa[s.nextStop])} · in ${Math.max(1, Math.round(eta / 60))} min · `
@@ -298,6 +327,7 @@ function renderPanels() {
 
   const key = `${selected}:${s.nextStop}:${s.moving}`;
   if (key === stopKey) return;
+  if (!stopKey.startsWith(`${selected}:`)) renderPhoto(t);
   stopKey = key;
   $('tr-stops').innerHTML = t.s.map((_, i) => {
     const last = i === n - 1;
@@ -308,8 +338,23 @@ function renderPanels() {
   }).join('');
 }
 
+function renderPhoto(t: Trip) {
+  const fig = $('tr-photo');
+  const hit = vehicleOf(t);
+  fig.hidden = !hit;
+  if (!hit) return;
+  const { v, exact } = hit;
+  const note = exact ? `geplante Formation ${t.vb}` : 'Symbolbild, genauer Typ nicht in den offenen Daten';
+  fig.innerHTML = (v.photo ? `<img src="${esc(v.photo)}" alt="${esc(v.name)}" loading="lazy">` : '')
+    + `<figcaption><b>${esc(v.name)}</b> · ${esc(note)}`
+    + (v.photo ? `<br><a href="${esc(v.page!)}" target="_blank" rel="noopener">Foto: ${esc(v.author!)}, ${esc(v.licence!)}, Wikimedia Commons</a>` : '')
+    + '</figcaption>';
+}
+
+let chartWired = false;
+
 function buildChart() {
-  profile = dayProfile(day);
+  profile = dayProfile(day, modes);
   const svg = document.querySelector<SVGSVGElement>('#chart svg')!;
   const share = (b: (typeof profile)[number]) => (b.running >= 20 ? b.late / b.running : 0);
   const top = Math.max(0.1, Math.ceil(Math.max(...profile.map(share)) * 20) / 20);
@@ -324,7 +369,7 @@ function buildChart() {
     + `<line class="grid" x1="0" x2="1000" y1="100" y2="100"/>`
     + `<line class="hover" id="ch-hover" y1="0" y2="100" visibility="hidden"/><line class="head" id="ch-head" y1="0" y2="100"/>`;
   document.querySelector('.chart-title')!.textContent =
-    `Anteil Züge mit ≥ 3 min Verspätung im Tagesverlauf (obere Linie: ${Math.round(top * 100)} %)`;
+    `Anteil Fahrzeuge mit ≥ 3 min Verspätung im Tagesverlauf (obere Linie: ${Math.round(top * 100)} %)`;
 
   const axis = $('chart-axis');
   axis.innerHTML = '';
@@ -332,7 +377,11 @@ function buildChart() {
     if (x(h) > 20 && x(h) < 980) axis.insertAdjacentHTML('beforeend', `<span style="left:${x(h) / 10}%">${clock(h)}</span>`);
   }
 
-  const chart = $('chart'), tip = $('chart-tip'), hover = document.getElementById('ch-hover')!;
+  if (chartWired) return;
+  chartWired = true;
+  const chart = $('chart'), tip = $('chart-tip');
+  const hover = () => document.getElementById('ch-hover')!;
+  const share2 = (b: (typeof profile)[number]) => (b.running >= 20 ? b.late / b.running : 0);
   const timeAt = (e: PointerEvent) => {
     const r = svg.getBoundingClientRect();
     const f = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
@@ -346,12 +395,12 @@ function buildChart() {
     const b = profile[Math.max(0, Math.min(profile.length - 1, Math.round((t - profile[0].t) / 300)))];
     tip.hidden = false;
     tip.style.left = `${f * 100}%`;
-    tip.textContent = `${clock(b.t)} · ${(share(b) * 100).toFixed(1)} % verspätet · ${b.running} Züge · Ø ${(b.mean / 60).toFixed(1)} min`;
-    hover.setAttribute('x1', String(f * 1000));
-    hover.setAttribute('x2', String(f * 1000));
-    hover.setAttribute('visibility', 'visible');
+    tip.textContent = `${clock(b.t)} · ${(share2(b) * 100).toFixed(1)} % verspätet · ${b.running} Fahrzeuge · Ø ${(b.mean / 60).toFixed(1)} min`;
+    hover().setAttribute('x1', String(f * 1000));
+    hover().setAttribute('x2', String(f * 1000));
+    hover().setAttribute('visibility', 'visible');
   });
-  chart.addEventListener('pointerleave', () => { tip.hidden = true; hover.setAttribute('visibility', 'hidden'); });
+  chart.addEventListener('pointerleave', () => { tip.hidden = true; hover().setAttribute('visibility', 'hidden'); });
 }
 
 // ----------------------------------------------------------------- Ablauf
@@ -362,6 +411,21 @@ function wireUi() {
   document.querySelectorAll<HTMLElement>('.styles button').forEach((b) => b.addEventListener('click', () => setBaseStyle(b.dataset.style!)));
   document.querySelectorAll<HTMLElement>('.modes button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode as Mode)));
   $('tr-close').addEventListener('click', () => select(-1));
+  document.querySelectorAll<HTMLElement>('.filters button[data-m]').forEach((b) => b.addEventListener('click', () => {
+    const m = Number(b.dataset.m);
+    modes[m] = !modes[m];
+    b.classList.toggle('on', modes[m]);
+    b.setAttribute('aria-pressed', String(modes[m]));
+    buildChart();
+  }));
+  const views: Record<string, maplibregl.CameraOptions> = {
+    ch: { center: [8.23, 46.82], zoom: 7.3, pitch: 40, bearing: 0 },
+    bern: { center: [7.444, 46.948], zoom: 13.2, pitch: 55, bearing: 15 },
+  };
+  document.querySelectorAll<HTMLElement>('.filters button[data-view]').forEach((b) => b.addEventListener('click', () => {
+    if (mode !== 'free') setMode('free');
+    map.flyTo({ ...views[b.dataset.view!], duration: 2500 });
+  }));
   $('top-list').addEventListener('click', (e) => {
     const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-i]');
     if (li) select(Number(li.dataset.i), 'follow');
@@ -390,16 +454,18 @@ async function start() {
   ]);
   const date = params.get('day') ?? index.days[index.days.length - 1];
   day = await loadDay(date, network.raw);
+  vehicles = await fetch('data/vehicles.json').then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
 
   const stops: GeoJSON.FeatureCollection = {
     type: 'FeatureCollection',
-    features: day.stops.map((s) => ({ type: 'Feature', properties: { n: s.n }, geometry: { type: 'Point', coordinates: s.p } })),
+    features: day.stops.map((s) => ({ type: 'Feature', properties: { n: s.n, m: s.m ?? 0 }, geometry: { type: 'Point', coordinates: s.p } })),
   };
   addOverlay(network, stops);
 
   const [y, m, d] = date.split('-');
   const running = day.trips.filter((t) => !t.x).length;
   $('subtitle').textContent = `Ist-Daten vom ${d}.${m}.${y} · ${running.toLocaleString('de-CH')} Fahrten`;
+  if (params.get('view') === 'bern') map.jumpTo({ center: [7.444, 46.948], zoom: 13.2, pitch: 55, bearing: 15 });
   $('st-cancelled').textContent = String(day.trips.length - running);
 
   // Start zur aktuellen Uhrzeit ("gestern um diese Zeit") oder ?t=HH:MM

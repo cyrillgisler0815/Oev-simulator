@@ -5,6 +5,8 @@ Quellen (alle frei nutzbar, Quellenangabe nötig):
   * Schienennetz: BAV / swisstopo, ch.bav.schienennetz (GeoPackage, LV95)
   * Ist-Daten:    opentransportdata.swiss, Datensatz "ist-daten-v2"
                   (Soll- und Ist-Zeiten aller Fahrten eines Betriebstages)
+  * Haltestellen: opentransportdata.swiss, Dienststellen-Verzeichnis (Koordinaten)
+  * Fahrzeuge:    data.sbb.ch, Jahresformation (geplanter Fahrzeugtyp je Zugnummer)
 
 Ausgabe (public/data/):
   * network.json         Streckensegmente als Polylinien (WGS84)
@@ -24,6 +26,7 @@ import csv
 import heapq
 import json
 import math
+import re
 import sqlite3
 import struct
 import sys
@@ -41,6 +44,14 @@ OUT = ROOT / "public" / "data"
 
 # Fahrten gelten als Zug, wenn PRODUKT_ID einem dieser Werte entspricht.
 RAIL_PRODUCTS = {"Zug", "Zahnradbahn"}
+# Verkehrsmittel-Code in der Ausgabe: 0 Zug (weggelassen), 1 Tram, 2 Bus.
+LOCAL_PRODUCTS = {"Tram": 1, "Bus": 2, "BUS": 2}
+# Trams und Busse werden nur für die Region Bern übernommen (lon/lat-Rahmen).
+LOCAL_BBOX = (7.33, 46.89, 7.56, 47.01)
+STOPS_URL = ("https://data.opentransportdata.swiss/dataset/39e5f264-257a-4f3f-bccc-5322c37058c5/resource/"
+             "38ae9c04-05e4-4420-8c56-250ac6f4eb2f/download/actual-date-swiss-service-point.csv")
+FORMATION_URL = ("https://data.sbb.ch/api/explore/v2.1/catalog/datasets/jahresformation/exports/csv"
+                 "?select=zug%2Cblock_bezeichnung%2Ccount(*)%20as%20n&group_by=zug%2Cblock_bezeichnung&limit=-1")
 # Segmente reiner Tram-/Stadtbahnbetreiber werden für Züge nicht befahren.
 TRAM_OPERATORS = {"VBZ", "BVB", "TPG", "SVB", "VBG", "TL"}
 
@@ -190,7 +201,7 @@ class Network:
 
         # Kanten: Geometrie verläuft immer vom Anfangs- zum Endknoten.
         self.edges: list[dict] = []
-        self.adj: dict[str, list[tuple[str, int, float]]] = defaultdict(list)
+        self.adj: dict[str, list[tuple[str, int, float, bool]]] = defaultdict(list)
         for geom, op, tracks, gauge, a, b in db.execute(
                 "select geom, Infrastrukturbetr_TUAbkuerzung, AnzahlStreckengleise, Spurweite,"
                 " rAnfangsknoten, rEndknoten from Netzsegment"):
@@ -209,11 +220,10 @@ class Network:
                 "pts": simplify(pts, 1.5), "op": op, "tracks": tracks or 1,
                 "gauge": gauge, "tram": op in TRAM_OPERATORS, "len": ln,
             })
-            # Tramstrecken für Züge unattraktiv machen, aber nicht verbieten.
-            cost = ln * (8 if op in TRAM_OPERATORS else 1)
-            self.adj[a].append((b, idx + 1, cost))
-            self.adj[b].append((a, -(idx + 1), cost))
-        self._cache: dict[tuple[str, str], list[int] | None] = {}
+            tram = op in TRAM_OPERATORS
+            self.adj[a].append((b, idx + 1, ln, tram))
+            self.adj[b].append((a, -(idx + 1), ln, tram))
+        self._cache: dict[tuple, list[int] | None] = {}
         self._sib: dict[str, list[str]] = {}
 
     @staticmethod
@@ -238,26 +248,26 @@ class Network:
             line = line + q if at_end else q + line
         return line
 
-    def route(self, a: str, b: str) -> list[int] | None:
+    def route(self, a: str, b: str, tram: bool = False) -> list[int] | None:
         """Kürzester Weg als Liste vorzeichenbehafteter Kantennummern (1-basiert).
 
         Grosse Bahnhöfe bestehen im Netz aus mehreren Knoten je Infrastruktur
         ("Bern" / "Bern RBS", "Aarau" / "Aarau AVA"). Findet sich vom eigentlichen
         Knoten kein plausibler Weg, werden die Nachbarknoten im Umkreis probiert.
         """
-        key = (a, b)
+        key = (a, b, tram)
         if key in self._cache:
             return self._cache[key]
         ax, ay = self.node_xy[a]
         bx, by = self.node_xy[b]
         direct = math.hypot(bx - ax, by - ay)
-        best = self._dijkstra(a, b)
+        best = self._dijkstra(a, b, tram)
         if best is None or best[0] > direct * 1.6 + 1000:
             for a2 in self._siblings(a):
                 for b2 in self._siblings(b):
                     if (a2, b2) == (a, b) or a2 == b2:
                         continue
-                    alt = self._dijkstra(a2, b2)
+                    alt = self._dijkstra(a2, b2, tram)
                     if alt is None:
                         continue
                     alt = (alt[0] + 1500 * ((a2 != a) + (b2 != b)), alt[1])
@@ -273,7 +283,10 @@ class Network:
                                         if o != node and math.hypot(ox - x, oy - y) < radius]
         return self._sib[node]
 
-    def _dijkstra(self, a: str, b: str) -> tuple[float, list[int]] | None:
+    def _dijkstra(self, a: str, b: str, tram: bool) -> tuple[float, list[int]] | None:
+        # Züge meiden Tramgleise, Trams meiden Vollbahngleise (ohne Verbot:
+        # Linie 6 fährt z. B. auf RBS-Gleisen nach Worb).
+        own, other = (1.5, 1.0) if tram else (1.0, 8.0)
         ax, ay = self.node_xy[a]
         bx, by = self.node_xy[b]
         direct = math.hypot(bx - ax, by - ay)
@@ -293,8 +306,8 @@ class Network:
                     u, e = prev[u]
                     path.append(e)
                 return du, path[::-1]
-            for v, e, w in self.adj[u]:
-                nd = du + w
+            for v, e, ln, is_tram in self.adj[u]:
+                nd = du + ln * (other if is_tram else own)
                 if nd < dist.get(v, math.inf) and nd < limit:
                     dist[v] = nd
                     prev[v] = (u, e)
@@ -313,7 +326,69 @@ def parse_time(text: str, day: datetime) -> int | None:
     return int((datetime.strptime(text, fmt) - day).total_seconds())
 
 
-def read_trips(ist_csv: Path, net: Network):
+def read_service_points(path: Path) -> dict[int, tuple[str, float, float]]:
+    """Dienststellen-Verzeichnis: Nummer -> (Name, lon, lat)."""
+    out = {}
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh, delimiter=";"):
+            if row["wgs84East"] and row["wgs84North"]:
+                out[int(row["number"])] = (row["designationOfficial"],
+                                           round(float(row["wgs84East"]), 6), round(float(row["wgs84North"]), 6))
+    return out
+
+
+def classify_vehicle(block: str) -> str | None:
+    """Ordnet eine Formationsbezeichnung der SBB einer Fahrzeugfamilie zu."""
+    rules = [
+        ("giruno", r"RABe501"), ("fvdosto", r"RAB(D)?e502"), ("astoro", r"RABe503|ETR610"),
+        ("icn", r"^ICN"), ("kiss", r"RABe51[12]|KISS"), ("dtz", r"RABe514"), ("dpz", r"DPZ"),
+        ("gtw_sbb", r"RABe520"), ("flirt", r"RABe52[1-4]"), ("thurbo", r"RABe526"),
+        ("domino", r"Domino"), ("ice4", r"ICE4"), ("tgv", r"TGV"), ("railjet", r"Tf1116"),
+        ("regiolis", r"Z31500"), ("ic2000", r"\(2E\)"), ("ewiv", r"Re460|Bpm|[AB]4|Apm"), ("re420", r"Re420"),
+    ]
+    for family, pattern in rules:
+        if re.search(pattern, block):
+            return family
+    return None
+
+
+def read_formations(path: Path) -> dict[str, tuple[str, str]]:
+    """SBB-Jahresformation: Zugnummer -> (Fahrzeugfamilie, häufigste Formationsbezeichnung)."""
+    best: dict[str, tuple[int, str]] = {}
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh, delimiter=";"):
+            if not row["zug"] or not row["block_bezeichnung"]:
+                continue
+            number, n = str(int(float(row["zug"]))), int(row["n"])
+            if n > best.get(number, (0, ""))[0]:
+                best[number] = (n, row["block_bezeichnung"])
+    out = {}
+    for number, (_, block) in best.items():
+        family = classify_vehicle(block)
+        if family:
+            out[number] = (family, block)
+    return out
+
+
+def read_trips(ist_csv: Path, net: Network, points: dict):
+    """Liest alle Zugfahrten sowie Tram- und Busfahrten der Region Bern.
+
+    Haltestellen werden als Netzknoten (Schiene) oder als Dienststelle ("sp:Nummer") geführt.
+    """
+    x0, y0, x1, y1 = LOCAL_BBOX
+    in_region = {num for num, (_, lon, lat) in points.items() if x0 <= lon <= x1 and y0 <= lat <= y1}
+
+    # 1. Durchgang: Tram-/Busfahrten mit mindestens zwei Halten in der Region bestimmen.
+    hits: dict[str, int] = defaultdict(int)
+    with open(ist_csv, encoding="utf-8-sig", newline="") as fh:
+        reader = csv.reader(fh, delimiter=";")
+        col = {name: i for i, name in enumerate(next(reader))}
+        i_prod, i_bp, i_trip = col["PRODUKT_ID"], col["BPUIC"], col["FAHRT_BEZEICHNER"]
+        for row in reader:
+            if row[i_prod] in LOCAL_PRODUCTS and row[i_bp][:7].isdigit() and int(row[i_bp][:7]) in in_region:
+                hits[row[i_trip]] += 1
+    local = {tid for tid, n in hits.items() if n >= 2}
+
     raw: dict[str, list] = defaultdict(list)
     meta: dict[str, tuple] = {}
     day = None
@@ -322,15 +397,20 @@ def read_trips(ist_csv: Path, net: Network):
         col = {name: i for i, name in enumerate(next(reader))}
         c = lambda row, name: row[col[name]]
         for row in reader:
-            if c(row, "PRODUKT_ID") not in RAIL_PRODUCTS:
+            product = c(row, "PRODUKT_ID")
+            tid = c(row, "FAHRT_BEZEICHNER")
+            mode = 0 if product in RAIL_PRODUCTS else LOCAL_PRODUCTS.get(product) if tid in local else None
+            if mode is None:
                 continue
             if day is None:
                 day = datetime.strptime(c(row, "BETRIEBSTAG"), "%d.%m.%Y")
             bp = c(row, "BPUIC")
-            node = net.bp_to_node.get(int(bp[:7])) if bp[:7].isdigit() else None
+            number = int(bp[:7]) if bp[:7].isdigit() else None
+            node = net.bp_to_node.get(number) if mode < 2 else None
+            if node is None and mode and number in points:
+                node = f"sp:{number}"
             if node is None:
                 continue  # Halt ausserhalb des Schweizer Netzes
-            tid = c(row, "FAHRT_BEZEICHNER")
             pa = parse_time(c(row, "ANKUNFTSZEIT"), day)
             pd = parse_time(c(row, "ABFAHRTSZEIT"), day)
             if pa is None and pd is None:
@@ -339,27 +419,28 @@ def read_trips(ist_csv: Path, net: Network):
             aa = parse_time(c(row, "AN_PROGNOSE"), day) if c(row, "AN_PROGNOSE_STATUS") in ok else None
             ad = parse_time(c(row, "AB_PROGNOSE"), day) if c(row, "AB_PROGNOSE_STATUS") in ok else None
             raw[tid].append({
-                "node": node, "name": c(row, "HALTESTELLEN_NAME"), "bp": int(bp[:7]),
+                "node": node, "name": c(row, "HALTESTELLEN_NAME"), "bp": number,
                 "pa": pa if pa is not None else pd, "pd": pd if pd is not None else pa,
                 "da": None if aa is None or pa is None else aa - pa,
                 "dd": None if ad is None or pd is None else ad - pd,
                 "cancel": c(row, "FAELLT_AUS_TF") == "true",
-                "pass": c(row, "DURCHFAHRT_TF") == "true",
             })
             if tid not in meta:
                 meta[tid] = (c(row, "LINIEN_TEXT"), c(row, "VERKEHRSMITTEL_TEXT"),
-                             c(row, "BETREIBER_ABK"), c(row, "LINIEN_ID"))
+                             c(row, "BETREIBER_ABK"), c(row, "LINIEN_ID"), mode)
     return day, raw, meta
 
 
-def build(ist_csv: Path, gpkg: Path) -> None:
+def build(ist_csv: Path, gpkg: Path, stops_csv: Path, formation_csv: Path) -> None:
     print("Lese Schienennetz …")
     net = Network(gpkg)
     print(f"  {len(net.node_xy)} Knoten, {len(net.edges)} Segmente")
 
     print("Lese Ist-Daten …")
-    day, raw, meta = read_trips(ist_csv, net)
-    print(f"  {len(raw)} Zugfahrten am {day:%d.%m.%Y}")
+    points = read_service_points(stops_csv)
+    formations = read_formations(formation_csv)
+    day, raw, meta = read_trips(ist_csv, net, points)
+    print(f"  {len(raw)} Fahrten am {day:%d.%m.%Y}, {len(formations)} Züge mit bekanntem Fahrzeugtyp")
 
     stops: list[dict] = []
     stop_idx: dict[str, int] = {}
@@ -378,13 +459,19 @@ def build(ist_csv: Path, gpkg: Path) -> None:
         if len(rows) < 2:
             continue
 
+        line, cat, op, number, mode = meta[tid]
         s, pa, pd, da, dd, pr = [], [], [], [], [], []
         last_delay = None
         for i, r in enumerate(rows):
             if r["node"] not in stop_idx:
-                lon, lat = lv95_to_wgs84(*net.node_xy[r["node"]])
+                if r["node"].startswith("sp:"):
+                    name, lon, lat = points[r["bp"]]
+                else:
+                    name = net.node_name[r["node"]]
+                    lon, lat = lv95_to_wgs84(*net.node_xy[r["node"]])
                 stop_idx[r["node"]] = len(stops)
-                stops.append({"id": r["bp"], "n": r["name"] or net.node_name[r["node"]], "p": [lon, lat]})
+                stops.append({"id": r["bp"], "n": r["name"] or name, "p": [lon, lat],
+                              **({"m": mode} if mode else {})})
             s.append(stop_idx[r["node"]])
             pa.append(r["pa"])
             pd.append(max(r["pd"], r["pa"]))
@@ -393,16 +480,20 @@ def build(ist_csv: Path, gpkg: Path) -> None:
             if i:
                 key = (rows[i - 1]["node"], r["node"])
                 if key not in pair_idx:
-                    path = net.route(*key)
-                    if path is None:
+                    on_rail = mode < 2 and not key[0].startswith("sp:") and not key[1].startswith("sp:")
+                    path = net.route(*key, tram=mode == 1) if on_rail else None
+                    if path is None and mode < 2:
                         unrouted += 1
                     pair_idx[key] = len(pairs)
                     pairs.append(path or [])
                 pr.append(pair_idx[key])
 
-        line, cat, op, number = meta[tid]
         trip = {"id": tid, "l": line, "c": cat, "o": op, "nr": number,
                 "s": s, "pa": pa, "pd": pd, "pr": pr}
+        if mode:
+            trip["m"] = mode
+        elif op == "SBB" and number in formations:
+            trip["v"], trip["vb"] = formations[number]
         if any(v is not None for v in da + dd):
             trip["da"], trip["dd"] = da, dd
         if all_cancelled:
@@ -410,8 +501,11 @@ def build(ist_csv: Path, gpkg: Path) -> None:
         trips.append(trip)
 
     trips.sort(key=lambda t: t["pd"][0])
+    counts = [sum(1 for t in trips if t.get("m", 0) == m) for m in (0, 1, 2)]
+    print(f"  {counts[0]} Züge, {counts[1]} Tram- und {counts[2]} Busfahrten (Region Bern), "
+          f"{sum(1 for t in trips if 'v' in t)} mit Fahrzeugtyp")
     print(f"  {len(trips)} Fahrten im Schweizer Netz, {len(stops)} Haltestellen, "
-          f"{len(pairs)} Abschnitte ({unrouted} ohne Route → Luftlinie)")
+          f"{len(pairs)} Abschnitte ({unrouted} Schienenabschnitte ohne Route → Luftlinie)")
 
     OUT.mkdir(parents=True, exist_ok=True)
     dump = lambda obj, path: path.write_text(
@@ -453,10 +547,14 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ist", type=Path, help="Ist-Daten-CSV (sonst Download des neuesten Tages)")
     ap.add_argument("--net", type=Path, help="Schienennetz-GeoPackage (sonst Download)")
+    ap.add_argument("--stops", type=Path, help="Dienststellen-CSV (sonst Download)")
+    ap.add_argument("--formation", type=Path, help="SBB-Jahresformation als CSV (sonst Download)")
     args = ap.parse_args()
     gpkg = args.net or download(NET_URL, CACHE / "schienennetz.gpkg")
     ist = args.ist or download(IST_URL, CACHE / f"istdaten-{datetime.now():%Y-%m-%d}.csv")
-    build(ist, gpkg)
+    stops = args.stops or download(STOPS_URL, CACHE / "dienststellen.csv")
+    formation = args.formation or download(FORMATION_URL, CACHE / "jahresformation.csv")
+    build(ist, gpkg, stops, formation)
 
 
 if __name__ == "__main__":

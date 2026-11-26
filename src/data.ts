@@ -1,6 +1,6 @@
 // Laden der aufbereiteten Daten und Geometrie-Hilfen für Streckenabschnitte.
 
-export interface Stop { id: number; n: string; p: [number, number] }
+export interface Stop { id: number; n: string; p: [number, number]; m?: number }
 
 export interface Trip {
   id: string;
@@ -15,6 +15,9 @@ export interface Trip {
   da?: (number | null)[];
   dd?: (number | null)[];
   x?: 1;                // ganze Fahrt ausgefallen
+  m?: number;           // Verkehrsmittel: 0/fehlend Zug, 1 Tram, 2 Bus
+  v?: string;           // Fahrzeugfamilie (aus SBB-Jahresformation)
+  vb?: string;          // Formationsbezeichnung
   // abgeleitet:
   aa: number[];         // Ist-Ankunft
   ad: number[];         // Ist-Abfahrt

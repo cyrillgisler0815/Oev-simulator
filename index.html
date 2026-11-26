@@ -9,13 +9,21 @@
   <div id="map"></div>
 
   <header class="panel" id="head">
-    <h1>ÖV-Simulator <span>Zugverkehr Schweiz</span></h1>
+    <h1>ÖV-Simulator <span>Schweiz · Region Bern</span></h1>
     <p id="subtitle">Daten werden geladen …</p>
     <div class="tiles">
-      <div class="tile"><b id="st-running">–</b><span>Züge unterwegs</span></div>
+      <div class="tile"><b id="st-running">–</b><span>Fahrzeuge unterwegs</span></div>
       <div class="tile"><b id="st-punctual">–</b><span>pünktlich (&lt; 3 min)</span></div>
       <div class="tile"><b id="st-mean">–</b><span>Ø Verspätung</span></div>
       <div class="tile"><b id="st-cancelled">–</b><span>Ausfälle am Tag</span></div>
+    </div>
+    <div class="filters">
+      <button data-m="0" class="on" aria-pressed="true">Züge</button>
+      <button data-m="1" class="on" aria-pressed="true">Tram</button>
+      <button data-m="2" class="on" aria-pressed="true">Bus</button>
+      <span></span>
+      <button data-view="ch">Schweiz</button>
+      <button data-view="bern">Bern</button>
     </div>
     <ul class="legend" aria-label="Verspätung">
       <li><i class="k0"></i>&lt; 1 min</li>
@@ -42,6 +50,7 @@
         <button data-mode="follow">Verfolgen</button>
         <button data-mode="ride">Mitfahren</button>
       </div>
+      <figure id="tr-photo" hidden></figure>
       <p id="tr-status"></p>
       <ol id="tr-stops"></ol>
     </section>
@@ -63,7 +72,7 @@
       </div>
     </div>
     <div id="chart" title="">
-      <div class="chart-title">Anteil Züge mit ≥ 3 min Verspätung im Tagesverlauf</div>
+      <div class="chart-title">Anteil Fahrzeuge mit ≥ 3 min Verspätung im Tagesverlauf</div>
       <svg preserveAspectRatio="none"></svg>
       <div id="chart-axis"></div>
       <div id="chart-tip" hidden></div>

@@ -80,13 +80,13 @@ export function stateAt(day: Day, index: number, t: number, planned = false): Tr
 }
 
 /** Alle zum Zeitpunkt t verkehrenden Züge. */
-export function activeTrains(day: Day, t: number): TrainState[] {
+export function activeTrains(day: Day, t: number, modes: boolean[] = [true, true, true]): TrainState[] {
   const out: TrainState[] = [];
   const trips = day.trips;
   for (let i = 0; i < trips.length; i++) {
     const trip = trips[i];
     if (trip.start > t) break; // Fahrten sind nach Startzeit sortiert
-    if (trip.end < t) continue;
+    if (trip.end < t || !modes[trip.m ?? 0]) continue;
     const s = stateAt(day, i, t);
     if (s) out.push(s);
   }
@@ -100,7 +100,7 @@ const TRAIN_LENGTH: Record<string, number> = {
 
 /** Grundriss des Zuges als Polygon, das dem Gleisverlauf folgt. */
 export function trainFootprint(day: Day, s: TrainState, width: number): number[][] {
-  const length = TRAIN_LENGTH[s.trip.c] ?? 120;
+  const length = s.trip.m === 2 ? 18 : s.trip.m === 1 ? 42 : TRAIN_LENGTH[s.trip.c] ?? 120;
   const here: Path = day.path(s.trip.pr[s.seg], s.trip, s.seg);
   let line: number[][];
   const tail = s.dist - length;
@@ -130,11 +130,11 @@ export function trainFootprint(day: Day, s: TrainState, width: number): number[]
 }
 
 /** Tagesverlauf: Anteil der verkehrenden Züge mit mindestens 3 Minuten Verspätung. */
-export function dayProfile(day: Day, step = 300): { t: number; running: number; late: number; mean: number }[] {
+export function dayProfile(day: Day, modes: boolean[], step = 300): { t: number; running: number; late: number; mean: number }[] {
   const bins: { t: number; running: number; late: number; mean: number }[] = [];
   for (let t = Math.ceil(day.tMin / step) * step; t <= day.tMax; t += step) {
     let running = 0, late = 0, sum = 0;
-    for (const s of activeTrains(day, t)) {
+    for (const s of activeTrains(day, t, modes)) {
       if (s.delay == null) continue;
       running++;
       sum += Math.max(0, s.delay);

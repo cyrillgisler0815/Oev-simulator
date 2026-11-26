@@ -1,0 +1,179 @@
+{
+ "giruno": {
+  "name": "RABe 501 «Giruno»",
+  "photo": "vehicles/giruno.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:SBB_RABe_501_030_%22Lambarda%22_in_Z%C3%BCrich_HB_(2026).jpg",
+  "author": "JoachimKohler-HB",
+  "licence": "CC BY-SA 4.0"
+ },
+ "fvdosto": {
+  "name": "RABDe 502 «FV-Dosto»",
+  "photo": "vehicles/fvdosto.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:SBB_RABe_502_203_Ossingen.jpg",
+  "author": "Kabelleger / David Gubler",
+  "licence": "CC BY-SA 4.0"
+ },
+ "astoro": {
+  "name": "RABe 503 «Astoro»",
+  "photo": "vehicles/astoro.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:SBB_ETR_610-013_Astoro_Brig.jpg",
+  "author": "Chme82",
+  "licence": "CC BY-SA 4.0"
+ },
+ "icn": {
+  "name": "RABDe 500 «ICN»",
+  "photo": "vehicles/icn.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:SBB_RABDe_500_bei_Twann.jpg",
+  "author": "Kabelleger / David Gubler",
+  "licence": "CC BY-SA 3.0"
+ },
+ "kiss": {
+  "name": "RABe 511/512 «KISS»",
+  "photo": "vehicles/kiss.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:Zoom-rabe-511-kiss-villeneuve-vd3.jpg",
+  "author": "Remontees",
+  "licence": "CC BY-SA 4.0"
+ },
+ "dtz": {
+  "name": "RABe 514 «DTZ»",
+  "photo": "vehicles/dtz.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:SBB_RABe_514_Andelfingen.jpg",
+  "author": "Kabelleger / David Gubler",
+  "licence": "CC BY-SA 3.0"
+ },
+ "dpz": {
+  "name": "Re 450 mit Doppelstockwagen «DPZ»",
+  "photo": "vehicles/dpz.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:SBB_Re_450_060_ZVV_Pf%C3%A4ffikon_-_Kempten.jpg",
+  "author": "Kabelleger / David Gubler",
+  "licence": "CC BY-SA 3.0"
+ },
+ "flirt": {
+  "name": "RABe 521–524 «FLIRT»",
+  "photo": "vehicles/flirt.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:SBB_CFF_FFS_Flirt_RABe_523_057_RABe_523_016_(32237619617).jpg",
+  "author": "Markus Eigenheer",
+  "licence": "CC BY-SA 2.0"
+ },
+ "domino": {
+  "name": "RBDe 560 «Domino»",
+  "photo": "vehicles/domino.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:SBB_RBDe_560_Domino_bei_Sierre.jpg",
+  "author": "Kabelleger / David Gubler",
+  "licence": "CC BY-SA 3.0"
+ },
+ "ewiv": {
+  "name": "Re 460 mit Einheitswagen IV",
+  "photo": "vehicles/ewiv.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:EW_IV_Zug_Effretikon.jpg",
+  "author": "Kabelleger / David Gubler",
+  "licence": "Public domain"
+ },
+ "ic2000": {
+  "name": "Re 460 mit IC2000-Doppelstockwagen",
+  "photo": "vehicles/ic2000.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:IC2000_Z%C3%BCrich_-_Luzern.jpg",
+  "author": "Kabelleger / David Gubler",
+  "licence": "Public domain"
+ },
+ "tgv": {
+  "name": "TGV Lyria (Euroduplex)",
+  "photo": "vehicles/tgv.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:TGV_Lyria_Euroduplex_at_Gen%C3%A8ve-Cornavin.jpg",
+  "author": "TriStateGuy",
+  "licence": "CC BY 4.0"
+ },
+ "railjet": {
+  "name": "ÖBB Railjet",
+  "photo": "vehicles/railjet.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:%C3%96BB_Railjet_@_Z%C3%BCrich_SBB_(4959632742).jpg",
+  "author": "Cha già José",
+  "licence": "CC BY-SA 2.0"
+ },
+ "regiolis": {
+  "name": "Régiolis Z 31500 (Léman Express)",
+  "photo": "vehicles/regiolis.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:R%C3%A9giolis-l%C3%A9man-express-annemasse.jpg",
+  "author": "Remontees",
+  "licence": "CC BY-SA 4.0"
+ },
+ "thurbo": {
+  "name": "Stadler GTW (Thurbo RABe 526)",
+  "photo": "vehicles/thurbo.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:Stadler_GTW,_St._Margrethen_(1Y7A2198).jpg",
+  "author": "Matti Blume",
+  "licence": "CC BY-SA 4.0"
+ },
+ "bls": {
+  "name": "BLS RABe 528 «MIKA»",
+  "photo": "vehicles/bls.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:BLS_MIKA_105_Burgdorf.jpg",
+  "author": "Vsler",
+  "licence": "CC BY-SA 4.0"
+ },
+ "sob": {
+  "name": "SOB RABe 526 «Traverso»",
+  "photo": "vehicles/sob.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:SOB_RABe_526_105_Traverso_in_Kreuzlingen.jpg",
+  "author": "JoachimKohler-HB",
+  "licence": "CC BY-SA 4.0"
+ },
+ "rbs": {
+  "name": "RBS Be 4/10 «Worbla»",
+  "photo": "vehicles/rbs.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:J33_762_RBS_Be_4-10.jpg",
+  "author": "Falk2",
+  "licence": "CC BY-SA 4.0"
+ },
+ "zb": {
+  "name": "Zentralbahn ABeh 150 «Adler»",
+  "photo": "vehicles/zb.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:ADLER_Sarnersee_komprimiert.jpg",
+  "author": "Zb Zentralbahn AG",
+  "licence": "CC BY-SA 4.0"
+ },
+ "rhb": {
+  "name": "RhB ABe 4/16 «Capricorn»",
+  "photo": "vehicles/rhb.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:RhB_ABe_4_16_3150_Capricorn.jpg",
+  "author": "Peter Christener",
+  "licence": "CC BY-SA 4.0"
+ },
+ "tram_bern": {
+  "name": "Bernmobil-Tram (Stadler Tramlink)",
+  "photo": "vehicles/tram_bern.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:Stadler_Tramlink_Bernmobil.jpg",
+  "author": "Nicolapps",
+  "licence": "CC BY 4.0"
+ },
+ "bus_bern": {
+  "name": "Bernmobil-Gelenkbus",
+  "photo": "vehicles/bus_bern.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:BRN_Bernmobil_218_BE-881218_12_2023-11-27.jpg",
+  "author": "S5A-0043",
+  "licence": "CC BY-SA 4.0"
+ },
+ "postauto": {
+  "name": "PostAuto",
+  "photo": "vehicles/postauto.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:Bus_der_PostAuto-Linie_B141_in_Lauterbrunnen_(2019).jpg",
+  "author": "JoachimKohler-HB",
+  "licence": "CC BY-SA 4.0"
+ },
+ "bus_rbs": {
+  "name": "RBS-Bus",
+  "photo": "vehicles/bus_rbs.jpg",
+  "page": "https://commons.wikimedia.org/wiki/File:RBS_Citaro_Worblaufen.jpg",
+  "author": "Plutowiki",
+  "licence": "CC0"
+ },
+ "gtw_sbb": {
+  "name": "RABe 520 (GTW Seetal)"
+ },
+ "ice4": {
+  "name": "ICE 4 (DB)"
+ },
+ "re420": {
+  "name": "Re 420 mit Reisezugwagen"
+ }
+}

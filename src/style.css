@@ -35,6 +35,15 @@ h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .tile b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
 .tile span { color: var(--ink-2); font-size: 11px; }
 
+.filters { display: flex; gap: 4px; margin-top: 10px; }
+.filters span { flex: 1; }
+.filters button { padding: 3px 8px; font-size: 12px; }
+#tr-photo { margin: 0 0 8px; }
+#tr-photo img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06); }
+#tr-photo figcaption { margin-top: 4px; font-size: 11px; color: var(--ink-2); }
+#tr-photo figcaption b { color: var(--ink); }
+#tr-photo a { color: inherit; }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 10px 0 0;
   padding: 0; font-size: 11px; color: var(--ink-2); }
 .legend i, .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
@@ -93,6 +102,9 @@ h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
 @media (max-width: 760px) {
   #head { width: auto; right: 12px; padding: 8px 10px; }
   #head .legend, #subtitle { display: none; }
+  .filters { margin-top: 6px; }
+  #tr-photo { float: right; width: 42%; margin: 0 0 4px 8px; }
+  #tr-photo figcaption { font-size: 9px; }
   .tiles { grid-template-columns: repeat(4, 1fr); gap: 4px; }
   .tile b { font-size: 15px; } .tile span { font-size: 9px; }
   #side { top: auto; bottom: 226px; left: 12px; width: auto; max-height: 30%; padding: 10px 12px; }
