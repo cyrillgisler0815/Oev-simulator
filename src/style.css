@@ -95,7 +95,12 @@ h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
   #head .legend, #subtitle { display: none; }
   .tiles { grid-template-columns: repeat(4, 1fr); gap: 4px; }
   .tile b { font-size: 15px; } .tile span { font-size: 9px; }
-  #side { top: auto; bottom: 170px; left: 12px; width: auto; max-height: 34%; }
-  #side #top { display: none; }
+  #side { top: auto; bottom: 226px; left: 12px; width: auto; max-height: 30%; padding: 10px 12px; }
+  #side:has(#train[hidden]) { display: none; }
+  #tr-stops { display: none; }
+  #tr-status { margin: 0; }
+  .modes { margin: 8px 0; }
+  #chart-axis span:nth-child(even) { display: none; }
+  .maplibregl-ctrl-bottom-right { display: none; }
   #clock { font-size: 18px; min-width: 84px; }
 }

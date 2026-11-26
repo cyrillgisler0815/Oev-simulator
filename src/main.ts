@@ -13,6 +13,10 @@ const TERRAIN_TILES = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp';
 const COLORS = ['#0aac23', '#fbb315', '#f18a59', '#dc3c3d'];
 const UNKNOWN = '#8c8c8c';
 const FONT = ['Frutiger Neue Condensed Bold'];
+const SKY = {
+  'sky-color': '#7fb2e5', 'horizon-color': '#e4edf3', 'fog-color': '#e4edf3',
+  'sky-horizon-blend': 0.7, 'horizon-fog-blend': 0.7, 'fog-ground-blend': 0.3,
+};
 const colorByClass: any = ['match', ['get', 'k'], 0, COLORS[0], 1, COLORS[1], 2, COLORS[2], 3, COLORS[3], UNKNOWN];
 
 type Mode = 'free' | 'follow' | 'ride';
@@ -64,6 +68,7 @@ map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bott
 function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCollection) {
   map.addSource('oev-dem', { type: 'raster-dem', tiles: [TERRAIN_TILES], encoding: 'terrarium', tileSize: 512, maxzoom: 13 });
   map.setTerrain({ source: 'oev-dem', exaggeration: 1.3 });
+  map.setSky(SKY);
   map.addSource('oev-net', { type: 'geojson', data: network });
   map.addSource('oev-stops', { type: 'geojson', data: stops });
   for (const id of ['oev-trains', 'oev-bodies', 'oev-ghost', 'oev-selected']) {
@@ -125,7 +130,12 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
   });
 }
 
+let baseStyle = 'light';
+let styleBeforeRide = '';
+
 function setBaseStyle(name: string) {
+  if (name === baseStyle) return;
+  baseStyle = name;
   map.setStyle(STYLES[name], {
     // Eigene Quellen und Ebenen beim Stilwechsel übernehmen.
     transformStyle: (prev, next) => {
@@ -136,7 +146,7 @@ function setBaseStyle(name: string) {
         if (l.id !== 'oev-net') return l;
         return { ...l, paint: { ...(l as any).paint, 'line-color': name === 'imagery' ? '#ffffff' : '#2b2b2b' } } as typeof l;
       });
-      return { ...next, sources, layers: [...next.layers, ...mine], terrain: prev.terrain };
+      return { ...next, sources, layers: [...next.layers, ...mine], terrain: prev.terrain, sky: SKY };
     },
   });
   document.querySelectorAll<HTMLElement>('.styles button').forEach((b) => b.classList.toggle('on', b.dataset.style === name));
@@ -164,10 +174,13 @@ function setSpeed(v: number) {
 
 function setMode(m: Mode) {
   mode = selected < 0 ? 'free' : m;
+  if (mode !== 'ride' && styleBeforeRide) { setBaseStyle(styleBeforeRide); styleBeforeRide = ''; }
   document.querySelectorAll<HTMLElement>('.modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
   const s = selected >= 0 ? stateAt(day, selected, simT) : null;
   if (!s) return;
   if (mode === 'ride') {
+    // Beim Mitfahren wirkt das Luftbild am besten; danach zurück zum vorherigen Stil.
+    if (!styleBeforeRide) { styleBeforeRide = baseStyle; setBaseStyle('imagery'); }
     if (speed > 10) setSpeed(1);
     camBearing = s.bearing;
     map.jumpTo({ center: [s.lon, s.lat], zoom: 16.2, pitch: 76, bearing: camBearing });
@@ -219,7 +232,8 @@ function updateMap(dtReal: number) {
   if (selected < 0) return;
   const s = stateAt(day, selected, simT);
   if (!s) { select(-1); return; }
-  src('oev-selected')?.setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } });
+  src('oev-selected')?.setData(mode === 'ride' ? empty
+    : { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } });
 
   // "Geisterzug": wo der Zug laut Fahrplan jetzt wäre.
   const plan = stateAt(day, selected, simT, true);
