@@ -9,6 +9,7 @@ Liefert ausserdem die gebaute App aus dist/ aus. Die API-Schlüssel bleiben auf 
   pip install gtfs-realtime-bindings
   export OEV_API_KEY=...            # Token für GTFS-RT von api-manager.opentransportdata.swiss
   export OEV_SA_KEY=...             # Token für GTFS-SA (optional, ohne ihn gibt es keine Störungsmeldungen)
+  export OEV_FORMATION_KEY=...      # Token für den Train Formation Service (optional): Wagenreihung je Zug
   npm run build && python3 pipeline/build_data.py --gtfs <entpackter-GTFS-Ordner>
   python3 server/live.py            # http://localhost:8787
 
@@ -24,6 +25,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -35,6 +37,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 RT_URL = "https://api.opentransportdata.swiss/la/gtfs-rt"
 SA_URL = "https://api.opentransportdata.swiss/la/gtfs-sa?format=JSON"
+FORMATION_URL = "https://api.opentransportdata.swiss/formation/v2/formations_full"
+FORMATION_EVUS = {"BLSP", "SBBP", "MBC", "OeBB", "RhB", "SOB", "THURBO", "TPF", "TRN", "VDBB", "ZB"}
+FORMATION_CACHE_SECONDS = 900
 POLL_SECONDS = 30
 ALERT_POLL_SECONDS = 300
 MAX_DELAY = 3 * 3600  # grössere Werte sind in den Daten Ausreisser (z. B. Testfahrten)
@@ -42,6 +47,8 @@ TZ = ZoneInfo("Europe/Zurich")
 
 KEY = os.environ.get("OEV_API_KEY", "")
 SA_KEY = os.environ.get("OEV_SA_KEY", "")
+FORMATION_KEY = os.environ.get("OEV_FORMATION_KEY", "")
+FORMATIONS: dict[tuple, tuple[float, bytes]] = {}
 # je Endpunkt: fertige Antwort (roh und gepackt) oder Fehlertext
 STATE: dict = {
     "/api/live": {"raw": b"", "gzip": b"", "error": "noch keine Daten"},
@@ -189,6 +196,44 @@ def build_alerts(feed: dict, schedule: Schedule) -> dict:
     return {"feedTime": int(feed.get("header", {}).get("timestamp") or 0), "alerts": alerts}
 
 
+def formation(evu: str, train: str, date: str) -> bytes:
+    """Wagenreihung eines Zuges, verdichtet auf das, was die App zeigt. Antworten werden 15 Minuten gehalten."""
+    key = (evu, train, date)
+    with LOCK:
+        cached = FORMATIONS.get(key)
+    if cached and time.time() - cached[0] < FORMATION_CACHE_SECONDS:
+        return cached[1]
+    data = json.loads(fetch(f"{FORMATION_URL}?evu={evu}&operationDate={date}&trainNumber={train}", FORMATION_KEY))
+    out = []
+    for item in data.get("formations") or []:
+        vehicles = item.get("formationVehicles") or []
+        if not vehicles:
+            continue
+        stops = vehicles[0].get("formationVehicleAtScheduledStops") or []
+        cars = []
+        for v in vehicles:
+            p = v.get("vehicleProperties") or {}
+            at = (v.get("formationVehicleAtScheduledStops") or [{}])[0]
+            cars.append({
+                "n": v.get("number"), "t": (v.get("vehicleIdentifier") or {}).get("typeCodeName") or "",
+                "l": p.get("length") or 0, "c1": p.get("number1class") or 0, "c2": p.get("number2class") or 0,
+                "r": (p.get("numberRestaurantSpace") or 0) > 0, "f": bool((p.get("pictoProperties") or {}).get("familyZonePicto")),
+                "b": (p.get("numberBikeHooks") or 0) > 0, "x": bool(p.get("closed")), "s": at.get("sectors") or "",
+            })
+        meta = item.get("metaInformation") or {}
+        out.append({
+            "length": meta.get("length") or sum(c["l"] for c in cars), "seats": meta.get("numberSeats") or 0,
+            "cars": cars,
+            "stops": [{"id": (st.get("stopPoint") or {}).get("uic"), "track": st.get("track") or ""} for st in stops],
+        })
+    body = json.dumps({"formations": out, "updated": data.get("lastUpdate")}, ensure_ascii=False, separators=(",", ":")).encode()
+    with LOCK:
+        FORMATIONS[key] = (time.time(), body)
+        if len(FORMATIONS) > 500:
+            FORMATIONS.pop(next(iter(FORMATIONS)))
+    return body
+
+
 def load_schedule(current: Schedule | None) -> Schedule:
     today = datetime.now(TZ).strftime("%Y-%m-%d")
     if current is None or current.date != today:
@@ -226,7 +271,27 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DIST), **kwargs)
 
+    def send_json(self, status: int, body: bytes) -> None:
+        self.send_response(status)
+        for key, value in {"Content-Type": "application/json", "Cache-Control": "no-store", "Content-Length": str(len(body))}.items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_formation(self) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        evu, train, date = (query.get(k, [""])[0] for k in ("evu", "train", "date"))
+        valid = evu in FORMATION_EVUS and train.isdigit() and len(date) == 10 and date.replace("-", "").isdigit()
+        if not FORMATION_KEY or not valid:
+            return self.send_json(503 if valid else 400, b'{"error":"keine Formationsdaten"}')
+        try:
+            self.send_json(200, formation(evu, train, date))
+        except Exception as err:  # z. B. Zug unbekannt oder Kontingent erreicht
+            self.send_json(502, json.dumps({"error": str(err)}).encode())
+
     def do_GET(self):
+        if self.path.split("?")[0] == "/api/formation":
+            return self.do_formation()
         state = STATE.get(self.path.split("?")[0])
         if state is None:
             return super().do_GET()

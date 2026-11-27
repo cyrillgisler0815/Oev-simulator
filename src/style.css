@@ -40,6 +40,16 @@ h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .filters { display: flex; gap: 4px; margin-top: 10px; }
 .filters span { flex: 1; }
 .filters button { padding: 3px 8px; font-size: 12px; }
+#tr-formation { margin: 0 0 8px; font-size: 12px; }
+#tr-formation small { color: var(--ink-2); font-size: 11px; }
+.cars { display: flex; gap: 2px; margin: 6px 0 4px; overflow-x: auto; padding-bottom: 2px; }
+.car { flex: 1 0 15px; min-width: 15px; text-align: center; font-size: 10px; font-weight: 700; line-height: 20px;
+  border-radius: 3px; background: #4a4f57; color: var(--ink); }
+.car small { display: block; font-weight: 400; line-height: 12px; background: var(--surface); color: var(--ink-2); font-size: 9px; }
+.car.first { background: #e9c94a; color: #0b0b0b; }
+.car.rest { background: #b9412f; }
+.car.closed, .car.none { background: #2c2f34; color: var(--ink-2); }
+#tr-stops small { color: var(--ink-2); font-weight: 400; }
 #tr-photo { margin: 0 0 8px; }
 #tr-photo img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px;
   background: rgba(255, 255, 255, 0.06); }

@@ -120,7 +120,13 @@ export function vehicle3d(t: Trip): { spec: Spec; livery: Livery } {
   if (t.m === 1) return { spec: SPECS.tram, livery: BY_OPERATOR[t.o] ?? BY_OPERATOR['SVB Auto'] };
   if (t.m === 2) return { spec: SPECS.bus, livery: BY_OPERATOR[t.o] ?? BY_OPERATOR['SVB Auto'] };
   const family = t.v ?? OPERATOR_FAMILY[t.o];
-  if (family && SPECS[family]) return { spec: SPECS[family], livery: BY_FAMILY[family] ?? BY_OPERATOR[t.o] ?? DEFAULT_LIVERY };
+  if (family && SPECS[family]) {
+    let spec = SPECS[family];
+    // Ist die tatsächliche Wagenreihung bekannt, gelten deren Länge und Wagenzahl.
+    const real = t.fo?.[0];
+    if (real && real.length > 20 && real.cars.length) spec = { ...spec, length: real.length, car: real.length / real.cars.length };
+    return { spec, livery: BY_FAMILY[family] ?? BY_OPERATOR[t.o] ?? DEFAULT_LIVERY };
+  }
   const long = LONG_DISTANCE.has(t.c);
   const fallback = long ? SPECS.fern : SPECS.regio;
   return {

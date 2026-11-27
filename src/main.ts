@@ -2,7 +2,7 @@ import * as maplibregl from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
-import { Day, LivePayload, Trip, applyLive, loadDay, loadNetwork } from './data';
+import { Day, Formation, LivePayload, Trip, applyLive, loadDay, loadNetwork } from './data';
 import { Sample, TrainState, activeTrains, bearingAhead, dayProfile, delayClass, sample, stateAt, trainLine } from './sim';
 import { Look, css, hex, lookAt, zurichOffsetMs } from './sun';
 import { Body, TrainLayer } from './train3d';
@@ -340,6 +340,7 @@ function select(index: number, m: Mode = mode) {
   stopKey = '';
   $('train').hidden = index < 0;
   $('top').hidden = index >= 0;
+  if (index >= 0) loadFormation(day.trips[index]);
   $('alerts').hidden = index >= 0 || !alerts.length;
   if (index < 0) { src('oev-ghost')?.setData(empty); src('oev-selected')?.setData(empty); }
   setMode(index < 0 ? 'free' : m);
@@ -473,14 +474,55 @@ function renderPanels() {
   const key = `${selected}:${s.nextStop}:${s.moving}`;
   if (key === stopKey) return;
   if (!stopKey.startsWith(`${selected}:`)) renderPhoto(t);
+  renderFormation(t, t.s[s.nextStop]);
+  const tracks = new Map<number, string>();
+  for (const f of t.fo ?? []) for (const st of f.stops) if (st.track) tracks.set(st.id, st.track);
   stopKey = key;
   $('tr-stops').innerHTML = t.s.map((_, i) => {
     const last = i === n - 1;
     const d = t.rt ? (last ? t.aa[i] - t.pa[i] : t.ad[i] - t.pd[i]) : null;
     const cls = i < s.nextStop || (i === s.nextStop && !s.moving && !last && simT >= t.ad[i]) ? 'past' : i === s.nextStop ? 'next' : '';
-    return `<li class="${cls}"><time>${clock(last ? t.pa[i] : t.pd[i])}</time><span>${name(i)}</span>`
+    const track = tracks.get(day.stops[t.s[i]].id);
+    return `<li class="${cls}"><time>${clock(last ? t.pa[i] : t.pd[i])}</time><span>${name(i)}${track ? ` <small>Gl. ${esc(track)}</small>` : ''}</span>`
       + `<span class="delay">${dot(d)}${delayText(d)}</span></li>`;
   }).join('');
+}
+
+// Kürzel der Bahnen beim Train Formation Service
+const EVU: Record<string, string> = {
+  SBB: 'SBBP', 'BLS-bls': 'BLSP', 'SOB-sob': 'SOB', THURBO: 'THURBO', RhB: 'RhB', ZB: 'ZB', TPF: 'TPF', MBC: 'MBC', 'TRN-cmn': 'TRN',
+};
+
+/** Tatsächliche Wagenreihung des Zuges nachladen (einmal je Fahrt, nur wenn der Server sie anbietet). */
+async function loadFormation(t: Trip) {
+  const evu = EVU[t.o];
+  if (t.m || !evu || t.fo !== undefined || !/^\d+$/.test(t.nr)) return;
+  t.fo = null;
+  try {
+    const r = await fetch(`api/formation?evu=${evu}&train=${t.nr}&date=${day.date}`, { cache: 'no-store' });
+    if (!r.ok || !(r.headers.get('content-type') ?? '').includes('json')) return;
+    const data = (await r.json()) as { formations: Formation[] };
+    if (data.formations?.length) { t.fo = data.formations; stopKey = ''; }
+  } catch { /* ohne Formationsdaten weiter */ }
+}
+
+/** Wagenreihung als Reihe von Kästchen: Klasse, Restaurant, geschlossen; darunter Sektoren. */
+function renderFormation(t: Trip, nextStopIndex: number) {
+  const box = $('tr-formation');
+  const stopId = day.stops[nextStopIndex]?.id;
+  const f = t.fo?.find((x) => x.stops.some((st) => st.id === stopId)) ?? t.fo?.[0];
+  box.hidden = !f;
+  if (!f) return;
+  const cars = f.cars.map((c) => {
+    const label = c.x ? '✕' : c.r && !c.c1 && !c.c2 ? 'R' : c.c1 && c.c2 ? '1·2' : c.c1 ? '1' : c.c2 ? '2' : '–';
+    const kind = c.x ? 'closed' : c.c1 && !c.c2 ? 'first' : c.r ? 'rest' : c.c1 + c.c2 ? 'second' : 'none';
+    const extra = [c.r && (c.c1 || c.c2) ? 'Restaurant' : '', c.f ? 'Familienzone' : '', c.b ? 'Velo' : ''].filter(Boolean).join(', ');
+    return `<span class="car ${kind}" title="${esc(`${c.t}${c.n ? ` · Wagen ${c.n}` : ''}${extra ? ` · ${extra}` : ''}`)}">${label}`
+      + `<small>${esc(c.s || ' ')}</small></span>`;
+  }).join('');
+  box.innerHTML = `<b>Wagenreihung</b> <small>${f.cars.length} Wagen · ${Math.round(f.length)} m`
+    + `${f.seats ? ` · ${f.seats.toLocaleString('de-CH')} Sitzplätze` : ''}</small><div class="cars">${cars}</div>`
+    + '<small>1, 2 = Klasse · R = Restaurant · ✕ = geschlossen · Buchstaben = Sektor am ersten Halt</small>';
 }
 
 function renderPhoto(t: Trip) {

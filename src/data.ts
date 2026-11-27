@@ -2,6 +2,10 @@
 
 export interface Stop { id: number; n: string; p: [number, number]; m?: number }
 
+export interface FormationCar { n: number | null; t: string; l: number; c1: number; c2: number; r: boolean; f: boolean; b: boolean; x: boolean; s: string }
+/** Tatsächliche Wagenreihung eines Zuges auf einem Abschnitt (Train Formation Service) */
+export interface Formation { length: number; seats: number; cars: FormationCar[]; stops: { id: number; track: string }[] }
+
 export interface Trip {
   id: string;
   l: string;            // Linie, z. B. "IC1"
@@ -18,6 +22,7 @@ export interface Trip {
   m?: number;           // Verkehrsmittel: 0/fehlend Zug, 1 Tram, 2 Bus
   v?: string;           // Fahrzeugfamilie (aus SBB-Jahresformation)
   vb?: string;          // Formationsbezeichnung
+  fo?: Formation[] | null; // Wagenreihung: undefined = nicht abgefragt, null = keine Daten
   // abgeleitet:
   aa: number[];         // Ist-Ankunft
   ad: number[];         // Ist-Abfahrt
