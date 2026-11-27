@@ -35,6 +35,8 @@ import shutil
 import sqlite3
 import struct
 import sys
+import time
+import urllib.error
 import urllib.request
 from collections import defaultdict
 from datetime import datetime
@@ -819,10 +821,20 @@ def download(url: str, target: Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     if not target.exists():
         print(f"Lade {url} …")
-        req = urllib.request.Request(url, headers={"User-Agent": "oev-simulator-pipeline"})
-        with urllib.request.urlopen(req) as resp, open(target, "wb") as out:
-            while chunk := resp.read(1 << 20):
-                out.write(chunk)
+        partial = target.with_suffix(target.suffix + ".part")
+        for attempt in range(5):  # manche Server brechen Verbindungen gelegentlich ab
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "oev-simulator-pipeline"})
+                with urllib.request.urlopen(req, timeout=300) as resp, open(partial, "wb") as out:
+                    while chunk := resp.read(1 << 20):
+                        out.write(chunk)
+                partial.replace(target)
+                break
+            except (urllib.error.URLError, ConnectionError, TimeoutError) as err:
+                if attempt == 4 or (isinstance(err, urllib.error.HTTPError) and err.code == 404):
+                    raise
+                print(f"  Abbruch ({err}), neuer Versuch …")
+                time.sleep(3 * (attempt + 1))
     return target
 
 
