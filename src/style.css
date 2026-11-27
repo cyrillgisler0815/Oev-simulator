@@ -73,6 +73,10 @@ h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .warn-dot { flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--warning); color: #0b0b0b;
   font-weight: 800; text-align: center; line-height: 18px; font-size: 12px; margin-top: 1px; }
 #tr-status .warn { margin-top: 6px; color: var(--ink); }
+#alert-list li.more { cursor: default; color: var(--ink-2); font-size: 12px; align-items: center; }
+#alert-list li.more:hover { background: none; }
+.warn-dot.planned { background: #f1e4b3; border: 1.5px solid #8a7a4a; width: 14px; height: 14px; }
+.alert-pop p.planned b { color: var(--ink-2); }
 .maplibregl-popup-content { background: #191919; color: var(--ink); border-radius: 10px; padding: 12px 14px;
   box-shadow: 0 2px 14px rgba(0, 0, 0, 0.45); font: 13px/1.4 system-ui, sans-serif; max-height: 50vh; overflow-y: auto; }
 .maplibregl-popup-tip { border-top-color: #191919 !important; border-bottom-color: #191919 !important; }

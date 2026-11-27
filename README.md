@@ -38,7 +38,7 @@ pip install -r server/requirements.txt
 python3 pipeline/build_data.py --gtfs /pfad/zum/entpackten/gtfs
 npm run build
 export OEV_API_KEY=...        # Token für GTFS-RT von api-manager.opentransportdata.swiss
-export OEV_SA_KEY=...         # Token für GTFS-SA (optional): Störungsmarker an Haltestellen und Hinweise bei Fahrten
+export OEV_SA_KEY=...         # Token für GTFS-SA (optional): Störungen an Haltestellen, Fahrten und Linien; geplante Meldungen der nächsten 7 Tage
 export OEV_FORMATION_KEY=...  # Token für den Train Formation Service (optional): Wagenreihung, Gleise, echte Zuglänge
 python3 server/live.py        # http://localhost:8787, schaltet automatisch auf Live
 ```

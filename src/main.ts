@@ -221,13 +221,18 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
   map.addSource('oev-alerts', { type: 'geojson', data: empty });
   map.addLayer({
     id: 'oev-alerts', type: 'circle', source: 'oev-alerts',
+    layout: { 'circle-sort-key': ['-', 1, ['get', 'p']] },
     paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 4, 11, 8, 15, 11],
-      'circle-color': '#fbb315', 'circle-stroke-color': '#191919', 'circle-stroke-width': 2,
+      'circle-radius': ['interpolate', ['linear'], ['zoom'],
+        7, ['case', ['==', ['get', 'p'], 1], 3, 4], 11, ['case', ['==', ['get', 'p'], 1], 6, 8], 15, ['case', ['==', ['get', 'p'], 1], 8, 11]],
+      'circle-color': ['case', ['==', ['get', 'p'], 1], '#f1e4b3', '#fbb315'],
+      'circle-stroke-color': ['case', ['==', ['get', 'p'], 1], '#8a7a4a', '#191919'],
+      'circle-stroke-width': ['case', ['==', ['get', 'p'], 1], 1.5, 2],
+      'circle-opacity': ['case', ['==', ['get', 'p'], 1], 0.8, 1],
     },
   });
   if (online) map.addLayer({
-    id: 'oev-alert-marks', type: 'symbol', source: 'oev-alerts', minzoom: 9,
+    id: 'oev-alert-marks', type: 'symbol', source: 'oev-alerts', minzoom: 9, filter: ['==', ['get', 'p'], 0],
     layout: { 'text-field': '!', 'text-font': FONT, 'text-size': 14, 'text-allow-overlap': true, 'text-ignore-placement': true },
     paint: { 'text-color': '#191919' },
   });
@@ -282,7 +287,10 @@ let live = false;
 let liveSeries: Sample[] = [];
 
 // Störungsmeldungen (GTFS-SA), nur im Live-Modus
-interface Alert { id: string; cause: string; title: string; text: string; end: number; stops: number[]; trips: string[] }
+interface Alert {
+  id: string; cause: string; title: string; text: string; planned: boolean; start: number; end: number;
+  stops: number[]; trips: string[]; lines: string[];
+}
 let alerts: Alert[] = [];
 const alertsByStop = new Map<number, Alert[]>();
 const alertsByTrip = new Map<string, Alert[]>();
@@ -292,6 +300,9 @@ const CAUSE: Record<string, string> = {
   MEDICAL_EMERGENCY: 'Sanitätseinsatz', HOLIDAY: 'Feiertag',
 };
 const causeText = (a: Alert) => CAUSE[a.cause] ?? 'Hinweis';
+const when = (sec: number) => new Date(sec * 1000).toLocaleString('de-CH', {
+  timeZone: 'Europe/Zurich', weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+});
 let chartMin = 0, chartMax = 1;
 const modes = [true, true, true]; // Zug, Tram, Bus
 
@@ -633,13 +644,27 @@ function wireUi() {
 
   map.on('click', 'oev-alerts', (e) => {
     const f = e.features?.[0];
-    if (f) showAlerts(Number(f.properties.id), (f.geometry as GeoJSON.Point).coordinates as [number, number]);
+    if (!f) return;
+    const at = (f.geometry as GeoJSON.Point).coordinates as [number, number];
+    // Marker links der Mitte platzieren, damit das Seitenpanel die Sprechblase nicht verdeckt
+    if (mode !== 'free') setMode('free');
+    map.easeTo({ center: at, offset: [innerWidth > 760 ? -170 : 0, 90], duration: 500 });
+    showAlerts(Number(f.properties.id), at);
   });
   map.on('mouseenter', 'oev-alerts', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'oev-alerts', () => { map.getCanvas().style.cursor = ''; });
   $('alert-list').addEventListener('click', (e) => {
-    const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-stop]');
-    const stop = li && day.stops.find((s) => s.id === Number(li.dataset.stop));
+    const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-alert]');
+    const alert = li && alerts.find((a) => a.id === li.dataset.alert);
+    if (!alert) return;
+    if (!alert.stops.length) {
+      // Linienmeldung: eine gerade fahrende Fahrt der Linie zeigen
+      const ids = new Set(alert.trips);
+      const running = trains.find((s) => ids.has(s.trip.id));
+      if (running) select(running.index, 'follow');
+      return;
+    }
+    const stop = day.stops.find((s) => s.id === alert.stops[0]);
     if (!stop) return;
     if (mode !== 'free') setMode('free');
     map.flyTo({ center: stop.p, zoom: Math.max(map.getZoom(), 13.5), duration: 1800 });
@@ -664,9 +689,11 @@ function showAlerts(stopId: number, at: [number, number]) {
   const list = alertsByStop.get(stopId) ?? [];
   if (!list.length) return;
   const name = day.stops.find((s) => s.id === stopId)?.n ?? '';
-  const until = (a: Alert) => (a.end ? ` · bis ${new Date(a.end * 1000).toLocaleString('de-CH', { timeZone: 'Europe/Zurich', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : '');
-  const html = `<div class="alert-pop"><h3>${esc(name)}</h3>` + list.slice(0, 6).map((a) =>
-    `<p><b>${esc(a.title)}</b><small>${esc(causeText(a))}${until(a)}</small>${esc(a.text)}</p>`).join('')
+  const sorted = [...list].sort((a, b) => Number(a.planned) - Number(b.planned) || a.start - b.start);
+  const meta = (a: Alert) => (a.planned ? `Geplant ab ${when(a.start)} · ${causeText(a)}`
+    : `${causeText(a)}${a.end ? ` · bis ${when(a.end)}` : ''}`);
+  const html = `<div class="alert-pop"><h3>${esc(name)}</h3>` + sorted.slice(0, 6).map((a) =>
+    `<p class="${a.planned ? 'planned' : ''}"><b>${esc(a.title)}</b><small>${esc(meta(a))}</small>${esc(a.text)}</p>`).join('')
     + (list.length > 6 ? `<p><small>und ${list.length - 6} weitere</small></p>` : '') + '</div>';
   alertPopup?.remove();
   alertPopup = new maplibregl.Popup({ maxWidth: '340px', offset: 12 }).setLngLat(at).setHTML(html).addTo(map);
@@ -684,21 +711,32 @@ async function refreshAlerts() {
   alertsByTrip.clear();
   for (const a of alerts) {
     for (const s of a.stops) alertsByStop.set(s, [...(alertsByStop.get(s) ?? []), a]);
-    for (const t of a.trips) alertsByTrip.set(t, [...(alertsByTrip.get(t) ?? []), a]);
+    if (!a.planned) for (const t of a.trips) alertsByTrip.set(t, [...(alertsByTrip.get(t) ?? []), a]);
   }
   const byId = new Map(day.stops.map((s) => [s.id, s]));
   src('oev-alerts')?.setData({
     type: 'FeatureCollection',
     features: [...alertsByStop.keys()].filter((id) => byId.has(id)).map((id) => ({
-      type: 'Feature', properties: { id }, geometry: { type: 'Point', coordinates: byId.get(id)!.p },
+      type: 'Feature',
+      properties: { id, p: alertsByStop.get(id)!.every((a) => a.planned) ? 1 : 0 },
+      geometry: { type: 'Point', coordinates: byId.get(id)!.p },
     })),
   });
   // Liste: Meldungen mit Ort, akute Ursachen vor Bauarbeiten
   const rank = (a: Alert) => (a.cause === 'CONSTRUCTION' || a.cause === 'MAINTENANCE' ? 1 : 0);
-  const withStop = alerts.filter((a) => a.stops.length).sort((a, b) => rank(a) - rank(b));
-  $('alert-list').innerHTML = withStop.slice(0, 8).map((a) =>
-    `<li data-stop="${a.stops[0]}"><span class="warn-dot">!</span><span><b>${esc(a.title)}</b><small>${esc(causeText(a))}</small></span></li>`).join('');
-  document.querySelector('#alerts h2')!.textContent = `Störungen und Hinweise (${alerts.length})`;
+  // gleichlautende Meldungen (z. B. je Richtung oder Fahrplanjahr) nur einmal auflisten
+  const seen = new Set<string>();
+  const current = alerts.filter((a) => !a.planned).sort((a, b) => rank(a) - rank(b))
+    .filter((a) => !seen.has(a.title) && seen.add(a.title));
+  const planned = alerts.filter((a) => a.planned).length;
+  $('alert-list').innerHTML = current.slice(0, 10).map((a) => {
+    const where = a.stops.length ? causeText(a)
+      : a.lines.length ? `Linie ${a.lines.join(', ')} · ${causeText(a)}`
+      : `${a.trips.length === 1 ? 'Einzelne Fahrt' : `${a.trips.length} Fahrten`} · ${causeText(a)}`;
+    return `<li data-alert="${esc(a.id)}"><span class="warn-dot">!</span><span><b>${esc(a.title)}</b><small>${esc(where)}</small></span></li>`;
+  }).join('') + (current.length > 10 ? `<li class="more">und ${current.length - 10} weitere, siehe Marker auf der Karte</li>` : '')
+    + (planned ? `<li class="more"><span class="warn-dot planned"></span>${planned} geplante Meldungen in den nächsten 7 Tagen (blasse Marker)</li>` : '');
+  document.querySelector('#alerts h2')!.textContent = `Störungen und Hinweise (${current.length})`;
   $('alerts').hidden = selected >= 0 || !alerts.length;
 }
 

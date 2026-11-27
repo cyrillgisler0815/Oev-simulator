@@ -419,7 +419,7 @@ def read_trips_gtfs(gtfs: Path, date: datetime, net: Network, points: dict):
         for r in csv.DictReader(fh):
             if r["service_id"] in active and r["route_id"] in routes:
                 m, short, desc, agency = routes[r["route_id"]]
-                wanted[r["trip_id"]] = (short, desc or short, operators.get(agency, agency), r["trip_short_name"], m)
+                wanted[r["trip_id"]] = (short, desc or short, operators.get(agency, agency), r["trip_short_name"], m, r["route_id"])
     print(f"  {len(wanted)} Fahrten (Zug, Tram, Bus) in Betrieb")
 
     stop_info: dict[str, tuple] = {}
@@ -442,7 +442,7 @@ def read_trips_gtfs(gtfs: Path, date: datetime, net: Network, points: dict):
     def flush(tid: str | None, rows: list) -> None:
         if tid is None or not rows:
             return
-        short, cat, op, number, mode = wanted[tid]
+        short, cat, op, number, mode, route = wanted[tid]
         if mode and sum(1 for r in rows if r[3] in region) < 2:
             return  # Tram/Bus nur in der Region Bern
         out = []
@@ -459,7 +459,7 @@ def read_trips_gtfs(gtfs: Path, date: datetime, net: Network, points: dict):
                         "da": None, "dd": None, "cancel": False})
         if len(out) >= 2:
             raw[tid] = out
-            meta[tid] = (short, cat, op, number, mode)
+            meta[tid] = (short, cat, op, number, mode, route)
 
     current, rows = None, []
     with open(gtfs / "stop_times.txt", encoding="utf-8") as fh:
@@ -570,7 +570,7 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
         if len(rows) < 2:
             continue
 
-        line, cat, op, number, mode = meta[tid]
+        line, cat, op, number, mode = meta[tid][:5]
         s, pa, pd, da, dd, pr = [], [], [], [], [], []
         last_delay = None
         for i, r in enumerate(rows):
@@ -601,6 +601,8 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
 
         trip = {"id": tid, "l": line, "c": cat, "o": op, "nr": number,
                 "s": s, "pa": pa, "pd": pd, "pr": pr}
+        if len(meta[tid]) > 5:
+            trip["r"] = meta[tid][5]  # Linien-ID aus dem Fahrplan, für Störungsmeldungen zu ganzen Linien
         if mode:
             trip["m"] = mode
         elif op == "SBB" and number in formations:

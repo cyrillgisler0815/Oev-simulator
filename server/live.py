@@ -42,6 +42,7 @@ FORMATION_EVUS = {"BLSP", "SBBP", "MBC", "OeBB", "RhB", "SOB", "THURBO", "TPF", 
 FORMATION_CACHE_SECONDS = 900
 POLL_SECONDS = 30
 ALERT_POLL_SECONDS = 300
+PLANNED_DAYS = 7  # geplante Meldungen so weit im Voraus zeigen
 MAX_DELAY = 3 * 3600  # grössere Werte sind in den Daten Ausreisser (z. B. Testfahrten)
 TZ = ZoneInfo("Europe/Zurich")
 
@@ -98,6 +99,12 @@ class Schedule:
         stops = data["stops"]
         self.trips = {t["id"]: ([stops[i]["id"] for i in t["s"]], t["pa"], t["pd"]) for t in data["trips"]}
         self.stop_numbers = {s["id"] for s in stops}
+        self.route_trips: dict[str, list[str]] = {}
+        self.route_line: dict[str, str] = {}
+        for t in data["trips"]:
+            if t.get("r"):
+                self.route_trips.setdefault(t["r"], []).append(t["id"])
+                self.route_line[t["r"]] = t["l"]
         self.midnight = datetime.strptime(self.date, "%Y-%m-%d")
 
 
@@ -161,18 +168,36 @@ def build_payload(feed: pb.FeedMessage, schedule: Schedule) -> dict:
     }
 
 
+def same_route(route_id: str, schedule: Schedule) -> str | None:
+    """Linien-IDs tragen das Fahrplanjahr (…-j26-…, …-j27-…); passende Linie des heutigen Fahrplans suchen."""
+    if route_id in schedule.route_trips:
+        return route_id
+    for year in ("j26", "j27", "j25"):
+        for other in ("j26", "j27", "j25"):
+            candidate = route_id.replace(f"-{year}-", f"-{other}-")
+            if candidate in schedule.route_trips:
+                return candidate
+    return None
+
+
 def build_alerts(feed: dict, schedule: Schedule) -> dict:
-    """Aktuelle Störungsmeldungen, beschränkt auf Haltestellen und Fahrten des heutigen Fahrplans."""
+    """Aktuelle und in den nächsten Tagen geplante Störungsmeldungen, beschränkt auf den Simulator.
+
+    Eine Meldung betrifft Haltestellen, einzelne Fahrten oder ganze Linien (dann alle heutigen Fahrten der Linie).
+    """
     now = time.time()
+    horizon = now + PLANNED_DAYS * 86400
     alerts = []
     for entity in feed.get("entity", []):
         alert = entity.get("alert") or {}
-        periods = alert.get("activePeriod") or []
-        current = [p for p in periods if int(p.get("start") or 0) <= now <= int(p.get("end") or 9e12)]
-        if periods and not current:
+        periods = [(int(p.get("start") or 0), int(p.get("end") or 9e12)) for p in alert.get("activePeriod") or []]
+        current = [p for p in periods if p[0] <= now <= p[1]]
+        upcoming = [p for p in periods if now < p[0] <= horizon]
+        if periods and not current and not upcoming:
             continue
         stops: set[int] = set()
         trips: set[str] = set()
+        lines: set[str] = set()
         for informed in alert.get("informedEntity") or []:
             number = stop_number(informed.get("stopId") or "")
             if number in schedule.stop_numbers:
@@ -180,6 +205,11 @@ def build_alerts(feed: dict, schedule: Schedule) -> dict:
             trip_id = (informed.get("trip") or {}).get("tripId")
             if trip_id in schedule.trips:
                 trips.add(trip_id)
+            if informed.get("routeId") and not informed.get("stopId") and not trip_id:
+                route = same_route(informed["routeId"], schedule)
+                if route:
+                    trips.update(schedule.route_trips[route])
+                    lines.add(schedule.route_line[route])
         if not stops and not trips:
             continue
 
@@ -187,51 +217,16 @@ def build_alerts(feed: dict, schedule: Schedule) -> dict:
             texts = (alert.get(field) or {}).get("translation") or []
             return next((t["text"] for t in texts if t.get("language") == "de"), texts[0]["text"] if texts else "")
 
+        planned = not current and bool(periods)
         alerts.append({
             "id": entity.get("id"), "cause": alert.get("cause", "UNKNOWN_CAUSE"),
             "title": german("headerText"), "text": german("descriptionText"),
-            "end": max((int(p.get("end") or 0) for p in current), default=0),
-            "stops": sorted(stops)[:60], "trips": sorted(trips)[:400],
+            "planned": planned,
+            "start": min(p[0] for p in upcoming) if planned else 0,
+            "end": max(p[1] for p in (upcoming if planned else current)) if periods else 0,
+            "stops": sorted(stops)[:60], "trips": sorted(trips)[:400], "lines": sorted(lines)[:12],
         })
     return {"feedTime": int(feed.get("header", {}).get("timestamp") or 0), "alerts": alerts}
-
-
-def formation(evu: str, train: str, date: str) -> bytes:
-    """Wagenreihung eines Zuges, verdichtet auf das, was die App zeigt. Antworten werden 15 Minuten gehalten."""
-    key = (evu, train, date)
-    with LOCK:
-        cached = FORMATIONS.get(key)
-    if cached and time.time() - cached[0] < FORMATION_CACHE_SECONDS:
-        return cached[1]
-    data = json.loads(fetch(f"{FORMATION_URL}?evu={evu}&operationDate={date}&trainNumber={train}", FORMATION_KEY))
-    out = []
-    for item in data.get("formations") or []:
-        vehicles = item.get("formationVehicles") or []
-        if not vehicles:
-            continue
-        stops = vehicles[0].get("formationVehicleAtScheduledStops") or []
-        cars = []
-        for v in vehicles:
-            p = v.get("vehicleProperties") or {}
-            at = (v.get("formationVehicleAtScheduledStops") or [{}])[0]
-            cars.append({
-                "n": v.get("number"), "t": (v.get("vehicleIdentifier") or {}).get("typeCodeName") or "",
-                "l": p.get("length") or 0, "c1": p.get("number1class") or 0, "c2": p.get("number2class") or 0,
-                "r": (p.get("numberRestaurantSpace") or 0) > 0, "f": bool((p.get("pictoProperties") or {}).get("familyZonePicto")),
-                "b": (p.get("numberBikeHooks") or 0) > 0, "x": bool(p.get("closed")), "s": at.get("sectors") or "",
-            })
-        meta = item.get("metaInformation") or {}
-        out.append({
-            "length": meta.get("length") or sum(c["l"] for c in cars), "seats": meta.get("numberSeats") or 0,
-            "cars": cars,
-            "stops": [{"id": (st.get("stopPoint") or {}).get("uic"), "track": st.get("track") or ""} for st in stops],
-        })
-    body = json.dumps({"formations": out, "updated": data.get("lastUpdate")}, ensure_ascii=False, separators=(",", ":")).encode()
-    with LOCK:
-        FORMATIONS[key] = (time.time(), body)
-        if len(FORMATIONS) > 500:
-            FORMATIONS.pop(next(iter(FORMATIONS)))
-    return body
 
 
 def load_schedule(current: Schedule | None) -> Schedule:
@@ -264,7 +259,8 @@ def live_payload(schedule: Schedule):
 
 def alert_payload(schedule: Schedule):
     payload = build_alerts(json.loads(fetch(SA_URL, SA_KEY)), schedule)
-    return payload, f"{len(payload['alerts'])} aktive Störungsmeldungen"
+    planned = sum(1 for a in payload["alerts"] if a["planned"])
+    return payload, f"{len(payload['alerts']) - planned} aktuelle und {planned} geplante Störungsmeldungen"
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
