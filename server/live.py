@@ -241,11 +241,22 @@ def build_alerts(feed: dict, schedule: Schedule) -> dict:
     return {"feedTime": int(feed.get("header", {}).get("timestamp") or 0), "alerts": alerts}
 
 
-def load_schedule(current: Schedule | None) -> Schedule:
-    today = datetime.now(TZ).strftime("%Y-%m-%d")
-    if current is None or current.date != today:
-        return Schedule(DATA)
-    return current
+SCHEDULE: dict = {"stamp": None, "value": None}
+SCHEDULE_LOCK = threading.Lock()
+
+
+def load_schedule(_current: Schedule | None = None) -> Schedule:
+    """Gemeinsamer Fahrplan für alle Abläufe; neu geladen, sobald die Aufbereitung index.json neu schreibt."""
+    stamp = (DATA / "index.json").stat().st_mtime
+    with SCHEDULE_LOCK:
+        if SCHEDULE["stamp"] != stamp:
+            schedule = Schedule(DATA)
+            SCHEDULE.update(stamp=stamp, value=schedule)
+            today = datetime.now(TZ).strftime("%Y-%m-%d")
+            if schedule.date != today:
+                print(f"Hinweis: Der Fahrplan gilt für {schedule.date}, heute ist {today}. "
+                      f"Bitte 'python3 pipeline/build_data.py --gtfs …' laufen lassen.", flush=True)
+        return SCHEDULE["value"]
 
 
 def poll(endpoint: str, seconds: int, produce) -> None:
