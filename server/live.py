@@ -35,6 +35,8 @@ from google.transit import gtfs_realtime_pb2 as pb
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
+# Daten immer direkt aus public/data: nach einer neuen Aufbereitung ist kein erneutes "npm run build" nötig
+DATA = ROOT / "public" / "data"
 RT_URL = "https://api.opentransportdata.swiss/la/gtfs-rt"
 SA_URL = "https://api.opentransportdata.swiss/la/gtfs-sa?format=JSON"
 FORMATION_URL = "https://api.opentransportdata.swiss/formation/v2/formations_full"
@@ -242,7 +244,7 @@ def build_alerts(feed: dict, schedule: Schedule) -> dict:
 def load_schedule(current: Schedule | None) -> Schedule:
     today = datetime.now(TZ).strftime("%Y-%m-%d")
     if current is None or current.date != today:
-        return Schedule(DIST / "data" if (DIST / "data" / "index.json").exists() else ROOT / "public" / "data")
+        return Schedule(DATA)
     return current
 
 
@@ -295,13 +297,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except Exception as err:  # z. B. Zug unbekannt oder Kontingent erreicht
             self.send_json(502, json.dumps({"error": str(err)}).encode())
 
+    @staticmethod
+    def data_file(path: str) -> Path | None:
+        """/data/… aus public/data, alles andere (App) aus dist."""
+        if path.startswith("/data/"):
+            return DATA / path[len("/data/"):]
+        return DIST / path.lstrip("/")
+
+    def translate_path(self, path: str) -> str:
+        clean = path.split("?")[0].split("#")[0]
+        if clean.startswith("/data/") and ".." not in clean:
+            return str(DATA / urllib.parse.unquote(clean[len("/data/"):]))
+        return super().translate_path(path)
+
     def do_data_json(self) -> bool:
         """Grosse JSON-Dateien gepackt ausliefern (die Tram- und Buskacheln sind bis 10 MB gross)."""
         path = self.path.split("?")[0]
         if not path.endswith(".json") or "gzip" not in self.headers.get("Accept-Encoding", "") or ".." in path:
             return False
-        file = DIST / path.lstrip("/")
-        if not file.is_file():
+        file = self.data_file(path)
+        if not file or not file.is_file():
             return False
         stamp = file.stat().st_mtime
         with LOCK:

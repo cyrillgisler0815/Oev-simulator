@@ -41,15 +41,20 @@ Der Live-Modus zeigt den heutigen Fahrplan mit den aktuellen Verspätungen (GTFS
 Er braucht einen kleinen Server, damit der API-Schlüssel nicht im Browser liegt:
 
 ```bash
+npm install && npm run build  # einmalig bzw. nach Änderungen am Code
 pip install -r server/requirements.txt
-# Fahrplan von opentransportdata.swiss ("Timetable 2026 (GTFS)") entpacken, dann:
+# Fahrplan "Timetable 2026 (GTFS2020)" von opentransportdata.swiss herunterladen und vollständig entpacken
+# (der Ordner enthält stop_times.txt, rund 3,7 GB). Danach jeden Tag den Fahrplan des Tages erzeugen:
 python3 pipeline/build_data.py --gtfs /pfad/zum/entpackten/gtfs
-npm run build
 export OEV_API_KEY=...        # Token für GTFS-RT von api-manager.opentransportdata.swiss
 export OEV_SA_KEY=...         # Token für GTFS-SA (optional): Störungen an Haltestellen, Fahrten und Linien; geplante Meldungen der nächsten 7 Tage
 export OEV_FORMATION_KEY=...  # Token für den Train Formation Service (optional): Wagenreihung, Gleise, echte Zuglänge
 python3 server/live.py        # http://localhost:8787, schaltet automatisch auf Live
 ```
+
+Der Server liest die Daten direkt aus `public/data/`; nach einer neuen Aufbereitung genügt ein Neustart des
+Servers, ein erneutes `npm run build` ist nicht nötig. Jede der drei Schnittstellen hat im API-Manager ihren
+eigenen Token (je ein eigenes Abonnement).
 
 Ohne Server (z. B. auf GitHub Pages) läuft die App als Replay des letzten Ist-Daten-Tages.
 Mit `?mode=replay` lässt sich das auch bei laufendem Server erzwingen.
