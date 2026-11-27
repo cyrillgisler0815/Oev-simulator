@@ -13,7 +13,11 @@
 - 3D: Häuser mit echten Höhen (swisstopo), Gelände, Gleisbett mit Schienen, eigene 3D-Fahrzeuge (Wagen mit Fenstern,
   Stirnscheibe und Lichtern, Lackierung nach Betreiber, Dach in Verspätungsfarbe).
 - Fahrzeugformen je Typ: Doppelstöcker, Lokomotive mit Wagen, Gliederzüge mit Faltenbalg, Türen, Drehgestelle, Stromabnehmer.
-- Bahnsteige mit Perrondächern: SBB-Bahnhöfe aus den Perrondaten (Lage, Länge, Fläche), übrige Haltestellen schematisch.
+- Bahnsteige mit Perrondächern: SBB-Bahnhöfe aus den Perrondaten (Länge, Fläche), an den Haltekanten des Fahrplans
+  ausgerichtet; übrige Bahnhöfe mit bekannten Haltekanten je Gleis ein Perron, sonst schematisch.
+- Züge halten am geplanten Gleis: die Haltekante je Halt kommt aus dem Fahrplan, die Strecke wird dort auf das Gleis
+  neben dem Perron verschoben und der Zug hält mit seiner Mitte an der Haltekante. Ausnahme: Bahnhöfe, deren
+  Netzknoten über 100 m neben den Gleisen liegt (z. B. Bern, Basel SBB); dort fahren die Züge auf der Netzlinie.
 - Tageslicht nach Sonnenstand (live: jetzt, Replay: Uhrzeit des Tages) mit Dämmerung und Nachtlook, Fenster leuchten nachts.
 - «Mitfahren» ist eine Führerstandskamera: Augenhöhe auf der Zugspitze, Blick entlang der Strecke.
 - Zeitleiste mit Tagesverlauf der Verspätungen; Wiedergabe von 1× bis 300×.
@@ -64,6 +68,7 @@ Der Live-Server liefert sie gepackt aus.
 
 ```bash
 npm run data       # lädt Schienennetz und Ist-Daten des letzten Tages, schreibt public/data/
+# mit --quays <entpackter GTFS-Fahrplan> zusätzlich die geplanten Gleise für den Replay-Tag
 ```
 
 Die Aufbereitung (`pipeline/build_data.py`, nur Python-Standardbibliothek) filtert die Zugfahrten,

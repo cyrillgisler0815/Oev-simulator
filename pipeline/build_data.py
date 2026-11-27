@@ -422,7 +422,8 @@ def read_trips_gtfs(gtfs: Path, date: datetime, net: Network, points: dict):
         for r in csv.DictReader(fh):
             if r["service_id"] in active and r["route_id"] in routes:
                 m, short, desc, agency = routes[r["route_id"]]
-                wanted[r["trip_id"]] = (short, desc or short, operators.get(agency, agency), r["trip_short_name"], m, r["route_id"])
+                wanted[r["trip_id"]] = (short, desc or short, operators.get(agency, agency), r["trip_short_name"], m, r["route_id"],
+                                       r.get("original_trip_id", ""))
     print(f"  {len(wanted)} Fahrten (Zug, Tram, Bus) in Betrieb")
 
     stop_info: dict[str, tuple] = {}
@@ -431,7 +432,11 @@ def read_trips_gtfs(gtfs: Path, date: datetime, net: Network, points: dict):
         for r in csv.DictReader(fh):
             if not r["didok"].isdigit():
                 continue
-            stop_info[r["stop_id"]] = (int(r["didok"]), r["stop_name"])
+            # Haltekante (z. B. ch:1:sloid:7000:4:8 = Bern, Gleis 8) mit Koordinate; Bahnhof allein hat 4 Teile
+            track = re.match(r"\d+", r.get("platform_code") or "")
+            quay = ((round(float(r["stop_lon"]), 6), round(float(r["stop_lat"]), 6), track.group() if track else "")
+                    if r["stop_id"].count(":") >= 5 else None)
+            stop_info[r["stop_id"]] = (int(r["didok"]), r["stop_name"], quay)
             if x0 <= float(r["stop_lon"]) <= x1 and y0 <= float(r["stop_lat"]) <= y1:
                 region.add(r["stop_id"])
 
@@ -441,16 +446,17 @@ def read_trips_gtfs(gtfs: Path, date: datetime, net: Network, points: dict):
 
     raw: dict[str, list] = {}
     meta: dict[str, tuple] = {}
+    originals: dict[str, str] = {}  # Fahrt-Kennung der Ist-Daten -> GTFS-trip_id (nur Züge)
 
     def flush(tid: str | None, rows: list) -> None:
         if tid is None or not rows:
             return
-        short, cat, op, number, mode, route = wanted[tid]
+        short, cat, op, number, mode, route, original = wanted[tid]
         if mode and sum(1 for r in rows if r[3] in region) < 2:
             return  # Tram/Bus mit weniger als zwei Halten im Gebiet
         out = []
         for seq, arr, dep, stop_id in sorted(rows):
-            bpuic, name = stop_info.get(stop_id, (None, ""))
+            bpuic, name, quay = stop_info.get(stop_id, (None, "", None))
             if bpuic is None:
                 continue
             node = net.bp_to_node.get(bpuic) if mode < 2 else None
@@ -459,10 +465,12 @@ def read_trips_gtfs(gtfs: Path, date: datetime, net: Network, points: dict):
             if node is None:
                 continue
             out.append({"node": node, "name": name, "bp": bpuic, "pa": secs(arr), "pd": secs(dep),
-                        "da": None, "dd": None, "cancel": False})
+                        "da": None, "dd": None, "cancel": False, "quay": quay if mode == 0 else None})
         if len(out) >= 2:
             raw[tid] = out
             meta[tid] = (short, cat, op, number, mode, route)
+            if mode == 0 and original:
+                originals[original] = tid
 
     current, rows = None, []
     with open(gtfs / "stop_times.txt", encoding="utf-8") as fh:
@@ -476,6 +484,7 @@ def read_trips_gtfs(gtfs: Path, date: datetime, net: Network, points: dict):
                 f = line.rstrip("\r\n").split('","')
                 rows.append((int(f[4].strip('"')), f[1].strip('"'), f[2].strip('"'), f[3]))
     flush(current, rows)
+    read_trips_gtfs.originals = originals
     return date, raw, meta
 
 
@@ -541,7 +550,8 @@ def read_trips(ist_csv: Path, net: Network, points: dict):
 
 
 def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path,
-          gtfs_dir: Path | None = None, date: datetime | None = None, perron_json: Path | None = None) -> None:
+          gtfs_dir: Path | None = None, date: datetime | None = None, perron_json: Path | None = None,
+          quays_gtfs: Path | None = None) -> None:
     print("Lese Schienennetz …")
     net = Network(gpkg)
     print(f"  {len(net.node_xy)} Knoten, {len(net.edges)} Segmente")
@@ -554,12 +564,29 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
     else:
         print("Lese Ist-Daten …")
         day, raw, meta = read_trips(ist_csv, net, points)
+        if quays_gtfs:
+            # Die Ist-Daten nennen nur den Bahnhof; die geplante Haltekante kommt aus dem Fahrplan desselben Tages.
+            print("Lese geplante Haltekanten aus dem Fahrplan …")
+            _, plan, _ = read_trips_gtfs(quays_gtfs, day, net, points)
+            hits = 0
+            for tid, rows in raw.items():
+                planned = plan.get(read_trips_gtfs.originals.get(tid, ""))
+                if not planned:
+                    continue
+                by_stop = {r["bp"]: r["quay"] for r in planned if r["quay"]}
+                for r in rows:
+                    r["quay"] = by_stop.get(r["bp"])
+                    hits += r["quay"] is not None
+            print(f"  {hits} Halte mit geplanter Haltekante")
     print(f"  {len(raw)} Fahrten am {day:%d.%m.%Y}, {len(formations)} Züge mit bekanntem Fahrzeugtyp")
 
     stops: list[dict] = []
     stop_idx: dict[str, int] = {}
     pairs: list[list[int]] = []
     pair_idx: dict[tuple[str, str], int] = {}
+    quays: list[list[float]] = []
+    quay_idx: dict[tuple, int] = {}
+    quay_meta: list[tuple[int, str]] = []  # (Bahnhof, Gleis) je Haltekante
     trips = []
     unrouted = 0
 
@@ -574,7 +601,7 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
             continue
 
         line, cat, op, number, mode = meta[tid][:5]
-        s, pa, pd, da, dd, pr = [], [], [], [], [], []
+        s, pa, pd, da, dd, pr, q = [], [], [], [], [], [], []
         last_delay = None
         for i, r in enumerate(rows):
             if r["node"] not in stop_idx:
@@ -587,6 +614,12 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
                 stops.append({"id": r["bp"], "n": r["name"] or name, "p": [lon, lat],
                               **({"m": mode} if mode else {})})
             s.append(stop_idx[r["node"]])
+            quay = r.get("quay")
+            if quay is not None and quay not in quay_idx:
+                quay_idx[quay] = len(quays)
+                quays.append([quay[0], quay[1]])
+                quay_meta.append((r["bp"], quay[2]))
+            q.append(quay_idx[quay] if quay is not None else -1)
             pa.append(r["pa"])
             pd.append(max(r["pd"], r["pa"]))
             da.append(r["da"])
@@ -604,6 +637,8 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
 
         trip = {"id": tid, "l": line, "c": cat, "o": op, "nr": number,
                 "s": s, "pa": pa, "pd": pd, "pr": pr}
+        if any(v >= 0 for v in q):
+            trip["q"] = q  # Haltekante je Halt (Index in "quays"), -1 = unbekannt
         if len(meta[tid]) > 5:
             trip["r"] = meta[tid][5]  # Linien-ID aus dem Fahrplan, für Störungsmeldungen zu ganzen Linien
         if mode:
@@ -636,7 +671,31 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
     }
     dump(network, OUT / "network.json")
     if perron_json:
-        platforms.build(net, stops, stop_idx, perron_json, OUT, lv95_to_wgs84)
+        # Haltekanten, an denen Züge halten, je Bahnhof und Gleis (Sektoren gemittelt); Buskanten bleiben draussen
+        rail_quays: dict[int, dict[str, list[float]]] = defaultdict(dict)
+        for q, (bp, track) in zip(quays, quay_meta):
+            if track:
+                acc = rail_quays[bp].setdefault(track, [0.0, 0.0, 0])
+                x, y = platforms.wgs84_to_lv95(q[0], q[1])
+                acc[0] += x; acc[1] += y; acc[2] += 1
+        platforms.build(net, stops, stop_idx, perron_json, OUT, lv95_to_wgs84,
+                        {bp: {t: (a[0] / a[2], a[1] / a[2]) for t, a in tr.items()} for bp, tr in rail_quays.items()})
+        # Gleisachse: 1,7 m von der Haltekante weg, auf der dem Perron abgewandten Seite.
+        # Das dritte Feld 1 sagt der App, dass der Punkt schon auf dem Gleis liegt.
+        shifted = 0
+        for q, (bp, track) in zip(quays, quay_meta):
+            center = platforms.build.centers.get((bp, track))
+            if not center:
+                continue
+            kx = 111_320 * math.cos(math.radians(q[1]))
+            dx, dy = (q[0] - center[0]) * kx, (q[1] - center[1]) * 111_320
+            n = math.hypot(dx, dy)
+            if 0.3 < n < 40:
+                q[0] = round(q[0] + dx / n * 1.7 / kx, 7)
+                q[1] = round(q[1] + dy / n * 1.7 / 111_320, 7)
+                q.append(1)
+                shifted += 1
+        print(f"  {shifted} von {len(quays)} Haltekanten auf die Gleisachse neben dem Perron gelegt")
 
     date = f"{day:%Y-%m-%d}"
     prefix = "schedule" if gtfs_dir else "day"
@@ -659,7 +718,7 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
             cells[f"{math.floor(lon / CELL[0])}_{math.floor(lat / CELL[1])}"].append(t)
     main = pack([t for t in trips if not t.get("m")])
     main.update({"date": date, "source": "© opentransportdata.swiss – " + ("Fahrplan" if gtfs_dir else "Ist-Daten"),
-                 "cell": CELL, "chunks": {k: len(v) for k, v in sorted(cells.items())}})
+                 "cell": CELL, "chunks": {k: len(v) for k, v in sorted(cells.items())}, "quays": quays})
     dump(main, OUT / f"{prefix}-{date}.json")
     chunk_dir = OUT / f"{prefix}-{date}-local"
     if chunk_dir.exists():
@@ -698,6 +757,7 @@ def main() -> None:
     ap.add_argument("--ist", type=Path, help="Ist-Daten-CSV (sonst Download des neuesten Tages)")
     ap.add_argument("--gtfs", type=Path, help="entpackter statischer GTFS-Fahrplan: baut den Fahrplan für den Live-Modus")
     ap.add_argument("--date", help="Fahrplantag für --gtfs (JJJJ-MM-TT, Standard: heute, Zeitzone Zürich)")
+    ap.add_argument("--quays", type=Path, help="entpackter GTFS-Fahrplan: geplante Gleise (Haltekanten) für den Replay-Tag")
     ap.add_argument("--net", type=Path, help="Schienennetz-GeoPackage (sonst Download)")
     ap.add_argument("--stops", type=Path, help="Dienststellen-CSV (sonst Download)")
     ap.add_argument("--formation", type=Path, help="SBB-Jahresformation als CSV (sonst Download)")
@@ -713,7 +773,7 @@ def main() -> None:
         date = (datetime.strptime(args.date, "%Y-%m-%d") if args.date
                 else datetime.now(ZoneInfo("Europe/Zurich")).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0))
     perron = args.perron or download(platforms.PERRON_URL, CACHE / "perron.json")
-    build(ist, gpkg, stops, formation, args.gtfs, date, perron)
+    build(ist, gpkg, stops, formation, args.gtfs, date, perron, args.quays)
 
 
 if __name__ == "__main__":

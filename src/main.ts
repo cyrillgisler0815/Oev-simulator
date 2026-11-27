@@ -914,7 +914,7 @@ async function start() {
   requestAnimationFrame(frame);
 
   // Für Tests und zum Ausprobieren in der Konsole.
-  Object.assign(window, { oev: { map, day, live, layer: trainLayer, updateLook, getLook: () => look, select, setMode, setSpeed, setTime: (t: number) => { simT = t; }, trains: () => trains } });
+  Object.assign(window, { oev: { map, day, live, layer: trainLayer, trainLine: (s: TrainState) => trainLine(day, s, vehicle3d(s.trip).spec.length), updateLook, getLook: () => look, select, setMode, setSpeed, setTime: (t: number) => { simT = t; }, trains: () => trains } });
 }
 
 start().catch((err) => {

@@ -1,3 +1,5 @@
+import { vehicle3d } from './vehicles3d';
+
 // Laden der aufbereiteten Daten und Geometrie-Hilfen für Streckenabschnitte.
 
 export interface Stop { id: number; n: string; p: [number, number]; m?: number }
@@ -23,6 +25,7 @@ export interface Trip {
   v?: string;           // Fahrzeugfamilie (aus SBB-Jahresformation)
   vb?: string;          // Formationsbezeichnung
   fo?: Formation[] | null; // Wagenreihung: undefined = nicht abgefragt, null = keine Daten
+  q?: number[];         // Haltekante je Halt (Index in Day.quays), -1 = unbekannt
   // abgeleitet:
   aa: number[];         // Ist-Ankunft
   ad: number[];         // Ist-Abfahrt
@@ -38,6 +41,8 @@ export interface Day {
   stops: Stop[];
   trips: Trip[];
   byId: Map<string, Trip>;
+  /** Haltekanten [lon, lat]: Züge halten auf dem Gleis daneben */
+  quays: number[][];
   /** Trams und Busse liegen in Kacheln (Grad lon/lat) und werden bei Bedarf nachgeladen. */
   cell: [number, number];
   chunks: Record<string, number>;
@@ -138,6 +143,81 @@ export function applyLive(day: Day, live: LivePayload): number {
   return matched;
 }
 
+/** grösster seitlicher Versatz (Meter), um einen Zug an sein Gleis zu schieben */
+const MAX_SHIFT = 100;
+const smooth = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+
+/**
+ * Seitlicher Abstand (Meter, links in Fahrtrichtung positiv) des Gleises an einer Haltekante zur Strecke,
+ * gemessen auf den ersten bzw. letzten 700 m. Die Gleisachse liegt rund 1,7 m neben der Perronkante.
+ */
+function trackOffset(base: Path, quay: number[], atEnd: boolean): number {
+  const { xy, cum } = base;
+  const reach = Math.min(base.len, 700);
+  let best = Infinity, side = 0;
+  for (let i = 0; i < cum.length - 1; i++) {
+    if (atEnd ? cum[i + 1] < base.len - reach : cum[i] > reach) continue;
+    const kx = Math.cos(xy[2 * i + 1] * DEG) * M_PER_DEG;
+    const ax = (xy[2 * i + 2] - xy[2 * i]) * kx, ay = (xy[2 * i + 3] - xy[2 * i + 1]) * M_PER_DEG;
+    const px = (quay[0] - xy[2 * i]) * kx, py = (quay[1] - xy[2 * i + 1]) * M_PER_DEG;
+    const t = Math.max(0, Math.min(1, (px * ax + py * ay) / (ax * ax + ay * ay || 1e-9)));
+    const d = Math.hypot(px - ax * t, py - ay * t);
+    if (d < best) { best = d; side = ax * py - ay * px > 0 ? 1 : -1; }
+  }
+  // Liegt die Haltekante weiter weg, passt die Netz-Mittellinie nicht zum Bahnhof (z. B. Bern, Basel SBB: der Knoten
+  // liegt am Rand, die Strecke knickt dorthin ab). Ein so grosser Versatz liesse sich nicht sauber zeichnen.
+  if (best > MAX_SHIFT) return 0;
+  // Drittes Feld 1: Punkt liegt bereits auf der Gleisachse; sonst liegt sie rund 1,7 m Richtung Streckenmitte.
+  return side * (quay[2] === 1 ? best : Math.max(0, best - 1.7));
+}
+
+/** Lage einer Haltekante entlang der Strecke (Meter ab Anfang), gesucht im Umkreis von 700 m um `at`. */
+function alongTrack(p: Path, quay: number[], at: number): number | null {
+  const { xy, cum } = p;
+  let best = Infinity, pos = 0;
+  for (let i = 0; i < cum.length - 1; i++) {
+    if (cum[i + 1] < at - 700 || cum[i] > at + 700) continue;
+    const kx = Math.cos(xy[2 * i + 1] * DEG) * M_PER_DEG;
+    const ax = (xy[2 * i + 2] - xy[2 * i]) * kx, ay = (xy[2 * i + 3] - xy[2 * i + 1]) * M_PER_DEG;
+    const px = (quay[0] - xy[2 * i]) * kx, py = (quay[1] - xy[2 * i + 1]) * M_PER_DEG;
+    const t = Math.max(0, Math.min(1, (px * ax + py * ay) / (ax * ax + ay * ay || 1e-9)));
+    const d = Math.hypot(px - ax * t, py - ay * t);
+    if (d < best) { best = d; pos = cum[i] + (cum[i + 1] - cum[i]) * t; }
+  }
+  return best < MAX_SHIFT ? pos : null;
+}
+
+/**
+ * Strecke seitlich verschieben: am Anfang um oa, am Ende um ob. Über eine Perronlänge (`hold`) bleibt die
+ * Verschiebung voll, damit auch lange Züge ganz auf ihrem Gleis stehen; danach geht sie sanft auf die Mitte zurück.
+ */
+function offsetPath(base: Path, oa: number, ob: number, holdLength = 320): Path {
+  if (!oa && !ob) return base;
+  const len = base.len;
+  const scale = Math.min(1, len / (2 * (holdLength + 380)));
+  const hold = holdLength * scale, fade = 380 * scale;
+  const weight = (d: number) => (d <= hold ? 1 : smooth(1 - (d - hold) / fade));
+  const us = Array.from(base.cum);
+  for (let u = hold; u < hold + fade; u += 15) us.push(u, len - u);
+  us.push(hold, len - hold);
+  us.sort((a, b) => a - b);
+  const xy: number[] = [];
+  let last = -1;
+  for (const u of us) {
+    if (u < 0 || u > len || u - last < 0.5) continue;
+    last = u;
+    const p = pointAt(base, u);
+    const off = oa * weight(u) + ob * weight(len - u);
+    // Richtung über ±60 m gemittelt: an Knicken der Strecke würde ein grosser Versatz sonst Sprünge erzeugen
+    const back = pointAt(base, u - 60), ahead = pointAt(base, u + 60);
+    const b = Math.abs(off) > 3
+      ? Math.atan2((ahead.lon - back.lon) * Math.cos(p.lat * DEG), ahead.lat - back.lat)
+      : p.bearing * DEG;
+    xy.push(p.lon - (off * Math.cos(b)) / (M_PER_DEG * Math.cos(p.lat * DEG)), p.lat + (off * Math.sin(b)) / M_PER_DEG);
+  }
+  return makePath(xy);
+}
+
 export async function loadNetwork(): Promise<GeoJSON.FeatureCollection & { raw: RawNetwork }> {
   const raw: RawNetwork = await (await fetch('data/network.json')).json();
   const features: GeoJSON.Feature[] = raw.edges.map((e) => {
@@ -167,8 +247,51 @@ export async function loadDay(date: string, net: RawNetwork, kind: 'day' | 'sche
   trips.sort((a, b) => a.pd[0] - b.pd[0]);
   const byId = new Map(trips.map((t) => [t.id, t]));
 
+  const quays: number[][] = raw.quays ?? [];
   const cache = new Map<number, Path>();
+  const shifted = new Map<string, Path>();
+  /** Strecke eines Abschnitts; mit bekannter Haltekante zum Gleis neben dem Perron verschoben. */
   const path = (pair: number, trip: Trip, seg: number): Path => {
+    const qa = trip.q?.[seg] ?? -1, qb = trip.q?.[seg + 1] ?? -1;
+    if (qa < 0 && qb < 0) return basePath(pair, trip, seg);
+    const half = Math.round(vehicle3d(trip).spec.length / 2);
+    const key = `${pair}|${qa}|${qb}|${half}|${trip.pr[seg - 1] ?? ''}|${trip.pr[seg + 1] ?? ''}`;
+    let p = shifted.get(key);
+    if (!p) {
+      p = platformPath(trip, seg, pair, qa, qb, half);
+      shifted.set(key, p);
+    }
+    return p;
+  };
+
+  /**
+   * Abschnitt so zuschneiden, dass der Zug mit seiner Mitte an der Haltekante hält (Spitze eine halbe
+   * Zuglänge weiter), und seitlich auf das Gleis neben dem Perron schieben. Dafür werden der vorherige und
+   * der folgende Abschnitt angehängt: Halt- und Abfahrtspunkt sind so in beiden Abschnitten derselbe Ort.
+   */
+  const platformPath = (trip: Trip, seg: number, pair: number, qa: number, qb: number, half: number): Path => {
+    const base = basePath(pair, trip, seg);
+    const prev = seg > 0 ? basePath(trip.pr[seg - 1], trip, seg - 1) : null;
+    const next = seg + 1 < trip.pr.length ? basePath(trip.pr[seg + 1], trip, seg + 1) : null;
+    const xy: number[] = [];
+    if (prev) for (let i = 0; i < prev.xy.length - 2; i++) xy.push(prev.xy[i]);
+    for (let i = 0; i < base.xy.length; i++) xy.push(base.xy[i]);
+    if (next) for (let i = 2; i < next.xy.length; i++) xy.push(next.xy[i]);
+    const all = makePath(xy);
+    const nodeA = prev ? prev.len : 0, nodeB = nodeA + base.len;
+    const near = (q: number, at: number) => (q >= 0 ? alongTrack(all, quays[q], at) : null);
+    const a = near(qa, nodeA), b = near(qb, nodeB);
+    let u0 = a != null ? a + half : nodeA;
+    let u1 = b != null ? b + half : nodeB;
+    u0 = Math.max(0, Math.min(u0, all.len));
+    u1 = Math.max(0, Math.min(u1, all.len));
+    if (u1 - u0 < 50) { u0 = nodeA; u1 = nodeB; }
+    const cut = makePath(slice(all, u0, u1).flat());
+    const oa = qa >= 0 ? trackOffset(cut, quays[qa], false) : 0;
+    const ob = qb >= 0 ? trackOffset(cut, quays[qb], true) : 0;
+    return offsetPath(cut, oa, ob, 2 * half + 30);
+  };
+  const basePath = (pair: number, trip: Trip, seg: number): Path => {
     let p = cache.get(pair);
     if (p) return p;
     const xy: number[] = [];
@@ -191,7 +314,7 @@ export async function loadDay(date: string, net: RawNetwork, kind: 'day' | 'sche
   };
 
   const day: Day = {
-    date: raw.date, stops, trips, byId, path, tMin, tMax,
+    date: raw.date, stops, trips, byId, quays, path, tMin, tMax,
     cell: raw.cell ?? [0.2, 0.14], chunks: raw.chunks ?? {}, loaded: new Set(), loadChunk,
   };
 
