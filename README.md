@@ -1,12 +1,13 @@
 # ÖV-Simulator Schweiz
 
-3D-Visualisierung des Schweizer Zugverkehrs und des Berner Tram- und Busnetzes mit echten Verspätungsdaten, direkt im Browser.
+3D-Visualisierung des gesamten Schweizer ÖV (Züge, Trams, Busse) mit echten Verspätungsdaten, direkt im Browser.
 
 - Alle Züge eines Betriebstages fahren auf dem echten Gleisverlauf über eine 3D-Karte mit Gelände.
 - Farbe = gemessene Verspätung (Ist-Daten von opentransportdata.swiss).
 - Zug anklicken: Halte mit Soll-Zeit und Verspätung, «Verfolgen» und «Mitfahren» (Kamera fährt mit).
 - «Geisterzug»: gestrichelte Linie zur Position, an der der Zug laut Fahrplan wäre.
-- Region Bern: Trams (auf den echten Gleisen) und Busse (Luftlinie zwischen den Haltestellen) von Bernmobil, RBS und PostAuto.
+- Trams und Busse der ganzen Schweiz (rund 135'000 Fahrten pro Tag): Trams auf den echten Gleisen, Busse in gerader Linie
+  zwischen den Haltestellen. Sie liegen in Kacheln von rund 15 km und werden beim Hineinzoomen (ab Zoomstufe 10) nachgeladen.
 - Fahrzeugtyp mit Foto: für SBB-Züge aus der Jahresformation, sonst ein Symbolbild des Betreibers.
 - Filter Züge / Tram / Bus, Sprung Schweiz ↔ Bern.
 - 3D: Häuser mit echten Höhen (swisstopo), Gelände, Gleisbett mit Schienen, eigene 3D-Fahrzeuge (Wagen mit Fenstern,
@@ -47,6 +48,17 @@ Ohne Server (z. B. auf GitHub Pages) läuft die App als Replay des letzten Ist-D
 Mit `?mode=replay` lässt sich das auch bei laufendem Server erzwingen.
 Die Positionen sind in beiden Modi berechnet, weil die Schweiz keine Fahrzeugpositionen veröffentlicht.
 Der Fahrplan muss täglich neu gebaut werden (`--gtfs`).
+
+## Datenmengen
+
+| Datei | Inhalt | Grösse |
+|---|---|---|
+| `public/data/day-<Datum>.json` | Züge eines Ist-Daten-Tages (Replay) | ca. 7 MB |
+| `public/data/day-<Datum>-local/` | Trams und Busse dieses Tages, rund 200 Kacheln | ca. 80 MB (gepackt 16 MB) |
+| `public/data/schedule-<Datum>*` | heutiger Fahrplan für den Live-Modus, gleich aufgeteilt | ca. 80 MB |
+
+Die Kacheln und der Tagesfahrplan sind zu gross fürs Repository und werden mit `npm run data` bzw. `--gtfs` erzeugt.
+Der Live-Server liefert sie gepackt aus.
 
 ## Daten aktualisieren
 

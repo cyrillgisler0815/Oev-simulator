@@ -31,6 +31,7 @@ h1 { margin: 0; font-size: 18px; }
 h1 span { font-weight: 400; color: var(--ink-2); font-size: 13px; margin-left: 6px; }
 h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
 #subtitle { margin: 2px 0 10px; color: var(--ink-2); font-size: 12px; }
+#loading { margin: -6px 0 8px; color: var(--warning); font-size: 12px; }
 
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .tile { border: 1px solid var(--hair); border-radius: 8px; padding: 6px 8px; }

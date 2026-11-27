@@ -362,12 +362,15 @@ function updateMap(dtReal: number) {
   trains = activeTrains(day, simT, modes);
   const zoom = map.getZoom();
   // Trams und Busse erst ab mittlerer Vergrösserung zeigen, sonst verdecken sie Bern.
-  const shown = zoom >= 9.5 ? trains : trains.filter((s) => !s.trip.m || s.index === selected);
+  const vb = map.getBounds();
+  const pad = 0.05;
+  const inView = (s: TrainState) => s.lon > vb.getWest() - pad && s.lon < vb.getEast() + pad && s.lat > vb.getSouth() - pad && s.lat < vb.getNorth() + pad;
+  const shown = trains.filter((s) => s.index === selected || (!s.trip.m ? true : zoom >= 9.5 && inView(s)));
   src('oev-trains')?.setData({
     type: 'FeatureCollection',
     features: shown.map((s) => ({
       type: 'Feature', id: s.index,
-      properties: { i: s.index, l: s.trip.l, k: delayClass(s.delay), m: s.trip.m ?? 0 },
+      properties: { id: s.trip.id, l: s.trip.l, k: delayClass(s.delay), m: s.trip.m ?? 0 },
       geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
     })),
   });
@@ -377,9 +380,13 @@ function updateMap(dtReal: number) {
   if (zoom >= 12.5) {
     const b = map.getBounds();
     const pad = 0.004;
-    for (const s of trains) {
-      if (s.lon < b.getWest() - pad || s.lon > b.getEast() + pad || s.lat < b.getSouth() - pad || s.lat > b.getNorth() + pad) continue;
-      if (bodies.length >= 260 || (mode === 'ride' && s.index === selected)) continue;
+    // die der Bildmitte nächsten Fahrzeuge zuerst, damit in dichten Städten die nahen sicher erscheinen
+    const c = map.getCenter();
+    const near = trains.filter((s) => !(s.lon < b.getWest() - pad || s.lon > b.getEast() + pad || s.lat < b.getSouth() - pad
+      || s.lat > b.getNorth() + pad) && !(mode === 'ride' && s.index === selected));
+    const dist = (s: TrainState) => (s.lon - c.lng) ** 2 + ((s.lat - c.lat) * 1.46) ** 2;
+    if (near.length > 450) near.sort((x, y) => dist(x) - dist(y));
+    for (const s of near.slice(0, 450)) {
       const { spec, livery } = vehicle3d(s.trip);
       const k = delayClass(s.delay);
       bodies.push({ line: trainLine(day, s, spec.length), spec, livery, accent: DELAY_RGB[k < 0 ? 4 : k] });
@@ -459,7 +466,7 @@ function renderPanels() {
     const top = measured.slice().sort((a, b) => b.delay! - a.delay!).slice(0, 7);
     $('top-list').innerHTML = top.map((s) => {
       const dest = day.stops[s.trip.s[s.trip.s.length - 1]].n;
-      return `<li data-i="${s.index}"><span class="badge">${esc(s.trip.l)}</span>`
+      return `<li data-id="${esc(s.trip.id)}"><span class="badge">${esc(s.trip.l)}</span>`
         + `<span class="dest">${esc(dest)}</span><span class="delay">${dot(s.delay)}${delayText(s.delay)}</span></li>`;
     }).join('') || '<li>Keine Züge unterwegs</li>';
     return;
@@ -624,6 +631,7 @@ function wireUi() {
     b.classList.toggle('on', modes[m]);
     b.setAttribute('aria-pressed', String(modes[m]));
     buildChart();
+    loadVisibleChunks();
   }));
   const views: Record<string, maplibregl.CameraOptions> = {
     ch: { center: [8.23, 46.82], zoom: 7.3, pitch: 40, bearing: 0 },
@@ -634,8 +642,8 @@ function wireUi() {
     map.flyTo({ ...views[b.dataset.view!], duration: 2500 });
   }));
   $('top-list').addEventListener('click', (e) => {
-    const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-i]');
-    if (li) select(Number(li.dataset.i), 'follow');
+    const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-id]');
+    if (li) select(indexOfTrip(li.dataset.id!), 'follow');
   });
   addEventListener('keydown', (e) => {
     if (e.code === 'Space') { e.preventDefault(); $('play').click(); }
@@ -671,8 +679,8 @@ function wireUi() {
     showAlerts(stop.id, stop.p);
   });
   map.on('click', 'oev-trains', (e) => {
-    const i = e.features?.[0]?.properties?.i;
-    if (i != null) select(Number(i), mode === 'free' ? 'free' : mode);
+    const id = e.features?.[0]?.properties?.id;
+    if (id != null) select(indexOfTrip(String(id)), mode === 'free' ? 'free' : mode);
   });
   map.on('mouseenter', 'oev-trains', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'oev-trains', () => { map.getCanvas().style.cursor = ''; });
@@ -699,6 +707,50 @@ function showAlerts(stopId: number, at: [number, number]) {
   alertPopup = new maplibregl.Popup({ maxWidth: '340px', offset: 12 }).setLngLat(at).setHTML(html).addTo(map);
 }
 
+const indexOfTrip = (id: string) => {
+  const t = day.byId.get(id);
+  return t ? day.trips.indexOf(t) : -1;
+};
+
+// ----------------------------------------------------------- Nachladen
+
+let lastLive: LivePayload | null = null;
+let loadingChunks = false;
+
+/** Tram- und Buskacheln im Bildausschnitt (plus eine Kachel Rand) nachladen. */
+async function loadVisibleChunks() {
+  if (loadingChunks || map.getZoom() < 10 || (!modes[1] && !modes[2])) return;
+  const b = map.getBounds();
+  const [cw, ch] = day.cell;
+  const keys: string[] = [];
+  for (let i = Math.floor(b.getWest() / cw) - 1; i <= Math.floor(b.getEast() / cw) + 1; i++) {
+    for (let j = Math.floor(b.getSouth() / ch) - 1; j <= Math.floor(b.getNorth() / ch) + 1; j++) {
+      const k = `${i}_${j}`;
+      if (k in day.chunks && !day.loaded.has(k)) keys.push(k);
+    }
+  }
+  if (!keys.length) return;
+  loadingChunks = true;
+  const selectedTrip = selected >= 0 ? day.trips[selected] : null;
+  $('loading').hidden = false;
+  try {
+    const added = (await Promise.all(keys.map((k) => day.loadChunk(k)))).flat();
+    if (!added.length) return;
+    // Indizes haben sich durch das Einsortieren verschoben
+    if (selectedTrip) selected = day.trips.indexOf(selectedTrip);
+    if (lastLive) applyLive(day, lastLive);
+    src('oev-stops')?.setData({
+      type: 'FeatureCollection',
+      features: day.stops.map((s) => ({ type: 'Feature', properties: { n: s.n, m: s.m ?? 0 }, geometry: { type: 'Point', coordinates: s.p } })),
+    });
+    if (alerts.length) drawAlertMarkers();
+  } finally {
+    loadingChunks = false;
+    $('loading').hidden = true;
+  }
+  loadVisibleChunks(); // falls sich die Ansicht inzwischen bewegt hat
+}
+
 async function refreshAlerts() {
   let payload: { alerts: Alert[] } | null = null;
   try {
@@ -713,6 +765,12 @@ async function refreshAlerts() {
     for (const s of a.stops) alertsByStop.set(s, [...(alertsByStop.get(s) ?? []), a]);
     if (!a.planned) for (const t of a.trips) alertsByTrip.set(t, [...(alertsByTrip.get(t) ?? []), a]);
   }
+  drawAlertMarkers();
+  // Liste: Meldungen mit Ort, akute Ursachen vor Bauarbeiten
+  renderAlertList();
+}
+
+function drawAlertMarkers() {
   const byId = new Map(day.stops.map((s) => [s.id, s]));
   src('oev-alerts')?.setData({
     type: 'FeatureCollection',
@@ -722,7 +780,9 @@ async function refreshAlerts() {
       geometry: { type: 'Point', coordinates: byId.get(id)!.p },
     })),
   });
-  // Liste: Meldungen mit Ort, akute Ursachen vor Bauarbeiten
+}
+
+function renderAlertList() {
   const rank = (a: Alert) => (a.cause === 'CONSTRUCTION' || a.cause === 'MAINTENANCE' ? 1 : 0);
   // gleichlautende Meldungen (z. B. je Richtung oder Fahrplanjahr) nur einmal auflisten
   const seen = new Set<string>();
@@ -769,6 +829,7 @@ async function start() {
   const date = live ? index.live! : params.get('day') ?? index.days[index.days.length - 1];
   day = await loadDay(date, network.raw, live ? 'schedule' : 'day');
   if (first) applyLive(day, first);
+  lastLive = first;
   document.querySelectorAll<HTMLElement>('.runmode button').forEach((b) => {
     b.classList.toggle('on', (b.dataset.run === 'live') === live);
     b.hidden = b.dataset.run === 'live' && !probe;
@@ -796,7 +857,7 @@ async function start() {
   document.querySelector<HTMLElement>('.styles')!.hidden = !online;
   if (params.get('view') === 'bern') map.jumpTo({ center: [7.444, 46.948], zoom: 13.2, pitch: 55, bearing: 15 });
   $('st-cancelled').textContent = String(day.trips.length - running);
-  if (live) document.querySelector('#head h1 span')!.innerHTML = 'Live · Region Bern';
+  if (live) document.querySelector('#head h1 span')!.innerHTML = 'Live · ganze Schweiz';
 
   // Start zur aktuellen Uhrzeit ("gestern um diese Zeit") oder ?t=HH:MM
   const now = new Date();
@@ -805,6 +866,8 @@ async function start() {
 
   wireUi();
   setSpeed(speed);
+  map.on('moveend', () => { loadVisibleChunks(); });
+  loadVisibleChunks();
   if (live) liveSeries.push(sample(day, simT, modes));
   buildChart();
 
@@ -814,6 +877,7 @@ async function start() {
       const payload = await fetchLive();
       if (!payload) { $('subtitle').textContent = 'Live-Server nicht erreichbar, zeige zuletzt bekannte Verspätungen'; return; }
       applyLive(day, payload);
+      lastLive = payload;
       syncedAt = performance.now();
       syncedT = payload.now;
       simT = syncedT;

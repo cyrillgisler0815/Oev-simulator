@@ -50,6 +50,7 @@ KEY = os.environ.get("OEV_API_KEY", "")
 SA_KEY = os.environ.get("OEV_SA_KEY", "")
 FORMATION_KEY = os.environ.get("OEV_FORMATION_KEY", "")
 FORMATIONS: dict[tuple, tuple[float, bytes]] = {}
+PACKED: dict[str, tuple[float, bytes]] = {}  # gepackte Datendateien, nach Pfad
 # je Endpunkt: fertige Antwort (roh und gepackt) oder Fehlertext
 STATE: dict = {
     "/api/live": {"raw": b"", "gzip": b"", "error": "noch keine Daten"},
@@ -90,22 +91,31 @@ def publish(endpoint: str, payload: dict) -> int:
 
 
 class Schedule:
-    """Heutiger Fahrplan: pro Fahrt die Haltestellen-Nummern in Reihenfolge."""
+    """Heutiger Fahrplan: pro Fahrt die Haltestellen-Nummern in Reihenfolge.
+
+    Züge stehen in schedule-<Datum>.json, Trams und Busse in Kacheln unter schedule-<Datum>-local/.
+    """
 
     def __init__(self, data_dir: Path):
         index = json.loads((data_dir / "index.json").read_text())
         self.date = index["live"]
-        data = json.loads((data_dir / f"schedule-{self.date}.json").read_text())
-        stops = data["stops"]
-        self.trips = {t["id"]: ([stops[i]["id"] for i in t["s"]], t["pa"], t["pd"]) for t in data["trips"]}
-        self.stop_numbers = {s["id"] for s in stops}
+        files = [data_dir / f"schedule-{self.date}.json"]
+        files += sorted((data_dir / f"schedule-{self.date}-local").glob("*.json"))
+        self.trips: dict[str, tuple] = {}
+        self.stop_numbers: set[int] = set()
         self.route_trips: dict[str, list[str]] = {}
         self.route_line: dict[str, str] = {}
-        for t in data["trips"]:
-            if t.get("r"):
-                self.route_trips.setdefault(t["r"], []).append(t["id"])
-                self.route_line[t["r"]] = t["l"]
+        for path in files:
+            data = json.loads(path.read_text())
+            stops = data["stops"]
+            self.stop_numbers.update(s["id"] for s in stops)
+            for t in data["trips"]:
+                self.trips[t["id"]] = ([stops[i]["id"] for i in t["s"]], t["pa"], t["pd"])
+                if t.get("r"):
+                    self.route_trips.setdefault(t["r"], []).append(t["id"])
+                    self.route_line[t["r"]] = t["l"]
         self.midnight = datetime.strptime(self.date, "%Y-%m-%d")
+        print(f"Fahrplan {self.date}: {len(self.trips)} Fahrten aus {len(files)} Dateien", flush=True)
 
 
 def stop_number(stop_id: str) -> int | None:
@@ -285,9 +295,37 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except Exception as err:  # z. B. Zug unbekannt oder Kontingent erreicht
             self.send_json(502, json.dumps({"error": str(err)}).encode())
 
+    def do_data_json(self) -> bool:
+        """Grosse JSON-Dateien gepackt ausliefern (die Tram- und Buskacheln sind bis 10 MB gross)."""
+        path = self.path.split("?")[0]
+        if not path.endswith(".json") or "gzip" not in self.headers.get("Accept-Encoding", "") or ".." in path:
+            return False
+        file = DIST / path.lstrip("/")
+        if not file.is_file():
+            return False
+        stamp = file.stat().st_mtime
+        with LOCK:
+            cached = PACKED.get(path)
+        if not cached or cached[0] != stamp:
+            cached = (stamp, gzip.compress(file.read_bytes(), 6))
+            with LOCK:
+                PACKED[path] = cached
+                if len(PACKED) > 400:
+                    PACKED.pop(next(iter(PACKED)))
+        body = cached[1]
+        self.send_response(200)
+        for key, value in {"Content-Type": "application/json", "Content-Encoding": "gzip",
+                           "Cache-Control": "no-cache", "Content-Length": str(len(body))}.items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+        return True
+
     def do_GET(self):
         if self.path.split("?")[0] == "/api/formation":
             return self.do_formation()
+        if self.do_data_json():
+            return
         state = STATE.get(self.path.split("?")[0])
         if state is None:
             return super().do_GET()

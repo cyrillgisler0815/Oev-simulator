@@ -108,6 +108,10 @@ const BY_OPERATOR: Record<string, Livery> = {
   'SVB Auto': livery('#c8102e', '#a80d26', '#7d0a1d', '#c8102e'),
   PAG: livery('#ffcc00', '#f2c100', '#d9ad00', '#ffcc00'),
   'RBS Auto': livery('#e85b0e', '#d4520c', '#b3440a', '#e85b0e'),
+  // weitere grosse Stadtbetriebe (Trams und Busse)
+  VBZ: livery('#f1f2f3', '#1d5aa6', '#1d5aa6', '#1d5aa6'),
+  BVB: livery('#4f9a3a', '#3f7f2e', '#2f6322', '#4f9a3a'),
+  VBL: livery('#1f6fb5', '#185a94', '#134a7a', '#1f6fb5'),
 };
 const DEFAULT_LIVERY = livery('#e4e6e8', '#9aa3ad', '#7f8a96', '#e4e6e8');
 const OPERATOR_FAMILY: Record<string, string> = { 'BLS-bls': 'bls', THURBO: 'thurbo', 'SOB-sob': 'sob', RBS: 'rbs', ZB: 'zb', RhB: 'rhb' };

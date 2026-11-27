@@ -29,6 +29,7 @@ import heapq
 import json
 import math
 import re
+import shutil
 import sqlite3
 import struct
 import sys
@@ -50,8 +51,10 @@ OUT = ROOT / "public" / "data"
 RAIL_PRODUCTS = {"Zug", "Zahnradbahn"}
 # Verkehrsmittel-Code in der Ausgabe: 0 Zug (weggelassen), 1 Tram, 2 Bus.
 LOCAL_PRODUCTS = {"Tram": 1, "Bus": 2, "BUS": 2}
-# Trams und Busse werden nur für die Region Bern übernommen (lon/lat-Rahmen).
-LOCAL_BBOX = (7.33, 46.89, 7.56, 47.01)
+# Trams und Busse: ganze Schweiz samt Grenzgebiet (lon/lat-Rahmen).
+LOCAL_BBOX = (5.9, 45.8, 10.5, 47.85)
+# Trams und Busse werden in Kacheln dieser Grösse (Grad lon/lat, rund 15 km) aufgeteilt und im Browser nachgeladen.
+CELL = (0.2, 0.14)
 STOPS_URL = ("https://data.opentransportdata.swiss/dataset/39e5f264-257a-4f3f-bccc-5322c37058c5/resource/"
              "38ae9c04-05e4-4420-8c56-250ac6f4eb2f/download/actual-date-swiss-service-point.csv")
 FORMATION_URL = ("https://data.sbb.ch/api/explore/v2.1/catalog/datasets/jahresformation/exports/csv"
@@ -444,7 +447,7 @@ def read_trips_gtfs(gtfs: Path, date: datetime, net: Network, points: dict):
             return
         short, cat, op, number, mode, route = wanted[tid]
         if mode and sum(1 for r in rows if r[3] in region) < 2:
-            return  # Tram/Bus nur in der Region Bern
+            return  # Tram/Bus mit weniger als zwei Halten im Gebiet
         out = []
         for seq, arr, dep, stop_id in sorted(rows):
             bpuic, name = stop_info.get(stop_id, (None, ""))
@@ -477,7 +480,7 @@ def read_trips_gtfs(gtfs: Path, date: datetime, net: Network, points: dict):
 
 
 def read_trips(ist_csv: Path, net: Network, points: dict):
-    """Liest alle Zugfahrten sowie Tram- und Busfahrten der Region Bern.
+    """Liest alle Zug-, Tram- und Busfahrten.
 
     Haltestellen werden als Netzknoten (Schiene) oder als Dienststelle ("sp:Nummer") geführt.
     """
@@ -615,7 +618,7 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
 
     trips.sort(key=lambda t: t["pd"][0])
     counts = [sum(1 for t in trips if t.get("m", 0) == m) for m in (0, 1, 2)]
-    print(f"  {counts[0]} Züge, {counts[1]} Tram- und {counts[2]} Busfahrten (Region Bern), "
+    print(f"  {counts[0]} Züge, {counts[1]} Tram- und {counts[2]} Busfahrten, "
           f"{sum(1 for t in trips if 'v' in t)} mit Fahrzeugtyp")
     print(f"  {len(trips)} Fahrten im Schweizer Netz, {len(stops)} Haltestellen, "
           f"{len(pairs)} Abschnitte ({unrouted} Schienenabschnitte ohne Route → Luftlinie)")
@@ -637,8 +640,36 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
 
     date = f"{day:%Y-%m-%d}"
     prefix = "schedule" if gtfs_dir else "day"
-    dump({"date": date, "source": "© opentransportdata.swiss – " + ("Fahrplan" if gtfs_dir else "Ist-Daten"),
-          "stops": stops, "pairs": pairs, "trips": trips}, OUT / f"{prefix}-{date}.json")
+
+    def pack(subset: list[dict]) -> dict:
+        """Fahrten mit eigenen, fortlaufend nummerierten Haltestellen und Abschnitten."""
+        smap: dict[int, int] = {}
+        pmap: dict[int, int] = {}
+        out = []
+        for t in subset:
+            t = dict(t, s=[smap.setdefault(i, len(smap)) for i in t["s"]], pr=[pmap.setdefault(i, len(pmap)) for i in t["pr"]])
+            out.append(t)
+        return {"stops": [stops[i] for i in smap], "pairs": [pairs[i] for i in pmap], "trips": out}
+
+    # Züge in die Hauptdatei, Trams und Busse nach Kachel der mittleren Haltestelle
+    cells: dict[str, list[dict]] = defaultdict(list)
+    for t in trips:
+        if t.get("m"):
+            lon, lat = stops[t["s"][len(t["s"]) // 2]]["p"]
+            cells[f"{math.floor(lon / CELL[0])}_{math.floor(lat / CELL[1])}"].append(t)
+    main = pack([t for t in trips if not t.get("m")])
+    main.update({"date": date, "source": "© opentransportdata.swiss – " + ("Fahrplan" if gtfs_dir else "Ist-Daten"),
+                 "cell": CELL, "chunks": {k: len(v) for k, v in sorted(cells.items())}})
+    dump(main, OUT / f"{prefix}-{date}.json")
+    chunk_dir = OUT / f"{prefix}-{date}-local"
+    if chunk_dir.exists():
+        shutil.rmtree(chunk_dir)
+    chunk_dir.mkdir(parents=True)
+    for key, subset in cells.items():
+        dump(pack(subset), chunk_dir / f"{key}.json")
+    size = sum(f.stat().st_size for f in chunk_dir.iterdir())
+    print(f"  {len(cells)} Kacheln mit Trams und Bussen: {size / 1e6:.1f} MB, "
+          f"grösste {max(f.stat().st_size for f in chunk_dir.iterdir()) / 1e6:.1f} MB")
 
     index_path = OUT / "index.json"
     index = json.loads(index_path.read_text()) if index_path.exists() else {}

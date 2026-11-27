@@ -38,6 +38,11 @@ export interface Day {
   stops: Stop[];
   trips: Trip[];
   byId: Map<string, Trip>;
+  /** Trams und Busse liegen in Kacheln (Grad lon/lat) und werden bei Bedarf nachgeladen. */
+  cell: [number, number];
+  chunks: Record<string, number>;
+  loaded: Set<string>;
+  loadChunk(key: string): Promise<Trip[]>;
   path(pair: number, trip: Trip, seg: number): Path;
   tMin: number;
   tMax: number;
@@ -185,5 +190,37 @@ export async function loadDay(date: string, net: RawNetwork, kind: 'day' | 'sche
     return p;
   };
 
-  return { date: raw.date, stops, trips, byId, path, tMin, tMax };
+  const day: Day = {
+    date: raw.date, stops, trips, byId, path, tMin, tMax,
+    cell: raw.cell ?? [0.2, 0.14], chunks: raw.chunks ?? {}, loaded: new Set(), loadChunk,
+  };
+
+  /** Kachel laden und anhängen; Haltestellen und Abschnitte werden fortlaufend weiternummeriert. */
+  async function loadChunk(key: string): Promise<Trip[]> {
+    if (day.loaded.has(key) || !(key in day.chunks)) return [];
+    day.loaded.add(key);
+    let c: { stops: Stop[]; pairs: number[][]; trips: Trip[] };
+    try {
+      const r = await fetch(`data/${kind}-${date}-local/${key}.json`);
+      if (!r.ok) return [];
+      c = await r.json();
+    } catch {
+      day.loaded.delete(key);
+      return [];
+    }
+    const so = stops.length, po = pairs.length;
+    for (const s of c.stops) stops.push(s);
+    for (const p of c.pairs) pairs.push(p);
+    for (const t of c.trips) {
+      t.s = t.s.map((i) => i + so);
+      t.pr = t.pr.map((i) => i + po);
+      computeTimes(t);
+      trips.push(t);
+      byId.set(t.id, t);
+    }
+    trips.sort((a, b) => a.pd[0] - b.pd[0]);
+    return c.trips;
+  }
+
+  return day;
 }

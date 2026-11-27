@@ -1,5 +1,6 @@
-node_modules
-dist
 .cache
-public/data/schedule-*.json
 __pycache__
+dist
+node_modules
+public/data/*-local/
+public/data/schedule-*.json
