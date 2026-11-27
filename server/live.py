@@ -3,10 +3,12 @@
 
 Ruft alle 30 Sekunden die Echtzeit-Verspätungen (GTFS-RT) von opentransportdata.swiss ab,
 ordnet sie den Fahrten des heutigen Fahrplans zu und stellt sie als /api/live bereit.
-Liefert ausserdem die gebaute App aus dist/ aus. Der API-Schlüssel bleibt auf dem Server.
+Störungsmeldungen (GTFS-SA) kommen alle 5 Minuten dazu und stehen unter /api/alerts.
+Liefert ausserdem die gebaute App aus dist/ aus. Die API-Schlüssel bleiben auf dem Server.
 
   pip install gtfs-realtime-bindings
-  export OEV_API_KEY=...            # Schlüssel von api-manager.opentransportdata.swiss
+  export OEV_API_KEY=...            # Token für GTFS-RT von api-manager.opentransportdata.swiss
+  export OEV_SA_KEY=...             # Token für GTFS-SA (optional, ohne ihn gibt es keine Störungsmeldungen)
   npm run build && python3 pipeline/build_data.py --gtfs <entpackter-GTFS-Ordner>
   python3 server/live.py            # http://localhost:8787
 
@@ -32,12 +34,19 @@ from google.transit import gtfs_realtime_pb2 as pb
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 RT_URL = "https://api.opentransportdata.swiss/la/gtfs-rt"
+SA_URL = "https://api.opentransportdata.swiss/la/gtfs-sa?format=JSON"
 POLL_SECONDS = 30
+ALERT_POLL_SECONDS = 300
 MAX_DELAY = 3 * 3600  # grössere Werte sind in den Daten Ausreisser (z. B. Testfahrten)
 TZ = ZoneInfo("Europe/Zurich")
 
 KEY = os.environ.get("OEV_API_KEY", "")
-STATE: dict = {"payload": b"", "gzip": b"", "error": "noch keine Daten"}
+SA_KEY = os.environ.get("OEV_SA_KEY", "")
+# je Endpunkt: fertige Antwort (roh und gepackt) oder Fehlertext
+STATE: dict = {
+    "/api/live": {"raw": b"", "gzip": b"", "error": "noch keine Daten"},
+    "/api/alerts": {"raw": b"", "gzip": b"", "error": "noch keine Daten"},
+}
 LOCK = threading.Lock()
 
 
@@ -46,20 +55,30 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def fetch_feed() -> pb.FeedMessage:
+def fetch(url: str, key: str) -> bytes:
     """Die API leitet auf eine signierte Adresse weiter; dort darf kein Schlüssel mitgesendet werden."""
     opener = urllib.request.build_opener(NoRedirect)
-    request = urllib.request.Request(RT_URL, headers={"Authorization": f"Bearer {KEY}", "User-Agent": "oev-simulator"})
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}", "User-Agent": "oev-simulator"})
     try:
-        body = opener.open(request, timeout=60).read()
+        return opener.open(request, timeout=60).read()
     except urllib.error.HTTPError as err:
         if err.code not in (301, 302, 303, 307, 308):
             raise
         target = urllib.request.Request(err.headers["Location"], headers={"User-Agent": "oev-simulator"})
-        body = urllib.request.urlopen(target, timeout=120).read()
+        return urllib.request.urlopen(target, timeout=180).read()
+
+
+def fetch_feed() -> pb.FeedMessage:
     feed = pb.FeedMessage()
-    feed.ParseFromString(body)
+    feed.ParseFromString(fetch(RT_URL, KEY))
     return feed
+
+
+def publish(endpoint: str, payload: dict) -> int:
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    with LOCK:
+        STATE[endpoint] = {"raw": raw, "gzip": gzip.compress(raw, 6), "error": None}
+    return len(raw)
 
 
 class Schedule:
@@ -71,6 +90,7 @@ class Schedule:
         data = json.loads((data_dir / f"schedule-{self.date}.json").read_text())
         stops = data["stops"]
         self.trips = {t["id"]: ([stops[i]["id"] for i in t["s"]], t["pa"], t["pd"]) for t in data["trips"]}
+        self.stop_numbers = {s["id"] for s in stops}
         self.midnight = datetime.strptime(self.date, "%Y-%m-%d")
 
 
@@ -134,24 +154,72 @@ def build_payload(feed: pb.FeedMessage, schedule: Schedule) -> dict:
     }
 
 
-def poll_forever() -> None:
+def build_alerts(feed: dict, schedule: Schedule) -> dict:
+    """Aktuelle Störungsmeldungen, beschränkt auf Haltestellen und Fahrten des heutigen Fahrplans."""
+    now = time.time()
+    alerts = []
+    for entity in feed.get("entity", []):
+        alert = entity.get("alert") or {}
+        periods = alert.get("activePeriod") or []
+        current = [p for p in periods if int(p.get("start") or 0) <= now <= int(p.get("end") or 9e12)]
+        if periods and not current:
+            continue
+        stops: set[int] = set()
+        trips: set[str] = set()
+        for informed in alert.get("informedEntity") or []:
+            number = stop_number(informed.get("stopId") or "")
+            if number in schedule.stop_numbers:
+                stops.add(number)
+            trip_id = (informed.get("trip") or {}).get("tripId")
+            if trip_id in schedule.trips:
+                trips.add(trip_id)
+        if not stops and not trips:
+            continue
+
+        def german(field: str) -> str:
+            texts = (alert.get(field) or {}).get("translation") or []
+            return next((t["text"] for t in texts if t.get("language") == "de"), texts[0]["text"] if texts else "")
+
+        alerts.append({
+            "id": entity.get("id"), "cause": alert.get("cause", "UNKNOWN_CAUSE"),
+            "title": german("headerText"), "text": german("descriptionText"),
+            "end": max((int(p.get("end") or 0) for p in current), default=0),
+            "stops": sorted(stops)[:60], "trips": sorted(trips)[:400],
+        })
+    return {"feedTime": int(feed.get("header", {}).get("timestamp") or 0), "alerts": alerts}
+
+
+def load_schedule(current: Schedule | None) -> Schedule:
+    today = datetime.now(TZ).strftime("%Y-%m-%d")
+    if current is None or current.date != today:
+        return Schedule(DIST / "data" if (DIST / "data" / "index.json").exists() else ROOT / "public" / "data")
+    return current
+
+
+def poll(endpoint: str, seconds: int, produce) -> None:
+    """Ruft `produce(schedule)` in festen Abständen auf; Netzwerkfehler dürfen den Server nicht beenden."""
     schedule = None
     while True:
         try:
-            today = datetime.now(TZ).strftime("%Y-%m-%d")
-            if schedule is None or schedule.date != today:
-                schedule = Schedule(DIST / "data" if (DIST / "data" / "index.json").exists() else ROOT / "public" / "data")
-            payload = build_payload(fetch_feed(), schedule)
-            raw = json.dumps(payload, separators=(",", ":")).encode()
+            schedule = load_schedule(schedule)
+            payload, note = produce(schedule)
+            size = publish(endpoint, payload)
+            print(f"{time.strftime('%H:%M:%S')} {note}, {size / 1e3:.0f} kB", flush=True)
+        except Exception as err:
             with LOCK:
-                STATE.update(payload=raw, gzip=gzip.compress(raw, 6), error=None)
-            print(f"{time.strftime('%H:%M:%S')} {len(payload['trips'])} Fahrten mit Verspätungsdaten, "
-                  f"{len(payload['cancelled'])} ausgefallen, {len(raw) / 1e3:.0f} kB", flush=True)
-        except Exception as err:  # Netzwerkfehler dürfen den Server nicht beenden
-            with LOCK:
-                STATE["error"] = f"{type(err).__name__}: {err}"
-            print(f"{time.strftime('%H:%M:%S')} Fehler: {err}", file=sys.stderr, flush=True)
-        time.sleep(POLL_SECONDS)
+                STATE[endpoint]["error"] = f"{type(err).__name__}: {err}"
+            print(f"{time.strftime('%H:%M:%S')} Fehler {endpoint}: {err}", file=sys.stderr, flush=True)
+        time.sleep(seconds)
+
+
+def live_payload(schedule: Schedule):
+    payload = build_payload(fetch_feed(), schedule)
+    return payload, f"{len(payload['trips'])} Fahrten mit Verspätungsdaten, {len(payload['cancelled'])} ausgefallen"
+
+
+def alert_payload(schedule: Schedule):
+    payload = build_alerts(json.loads(fetch(SA_URL, SA_KEY)), schedule)
+    return payload, f"{len(payload['alerts'])} aktive Störungsmeldungen"
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -159,10 +227,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*args, directory=str(DIST), **kwargs)
 
     def do_GET(self):
-        if self.path.split("?")[0] != "/api/live":
+        state = STATE.get(self.path.split("?")[0])
+        if state is None:
             return super().do_GET()
         with LOCK:
-            raw, packed, error = STATE["payload"], STATE["gzip"], STATE["error"]
+            raw, packed, error = state["raw"], state["gzip"], state["error"]
         if not raw:
             body = json.dumps({"error": error}).encode()
             self.send_response(503)
@@ -184,7 +253,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 def main() -> None:
     if not KEY:
         print("Hinweis: OEV_API_KEY ist nicht gesetzt.", file=sys.stderr)
-    threading.Thread(target=poll_forever, daemon=True).start()
+    threading.Thread(target=poll, args=("/api/live", POLL_SECONDS, live_payload), daemon=True).start()
+    if SA_KEY:
+        threading.Thread(target=poll, args=("/api/alerts", ALERT_POLL_SECONDS, alert_payload), daemon=True).start()
+    else:
+        STATE["/api/alerts"]["error"] = "OEV_SA_KEY ist nicht gesetzt"
     port = int(os.environ.get("PORT", "8787"))
     print(f"ÖV-Simulator läuft auf http://localhost:{port}", flush=True)
     http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()

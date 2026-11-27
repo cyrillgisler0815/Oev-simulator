@@ -217,6 +217,20 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
     },
   });
   ensureBodies();
+  // Störungsmarker an betroffenen Haltestellen: Warnfarbe mit Ausrufezeichen, anklickbar
+  map.addSource('oev-alerts', { type: 'geojson', data: empty });
+  map.addLayer({
+    id: 'oev-alerts', type: 'circle', source: 'oev-alerts',
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 4, 11, 8, 15, 11],
+      'circle-color': '#fbb315', 'circle-stroke-color': '#191919', 'circle-stroke-width': 2,
+    },
+  });
+  if (online) map.addLayer({
+    id: 'oev-alert-marks', type: 'symbol', source: 'oev-alerts', minzoom: 9,
+    layout: { 'text-field': '!', 'text-font': FONT, 'text-size': 14, 'text-allow-overlap': true, 'text-ignore-placement': true },
+    paint: { 'text-color': '#191919' },
+  });
   if (online) map.addLayer({
     id: 'oev-train-labels', type: 'symbol', source: 'oev-trains', minzoom: 9.5,
     layout: { 'text-field': ['get', 'l'], 'text-font': FONT, 'text-size': 12, 'text-offset': [0, -1.1], 'text-anchor': 'bottom', 'text-optional': true },
@@ -266,6 +280,18 @@ let profile: Sample[] = [];
 // Live-Modus: Uhr folgt der echten Zeit, Verspätungen kommen alle 30 s vom Server.
 let live = false;
 let liveSeries: Sample[] = [];
+
+// Störungsmeldungen (GTFS-SA), nur im Live-Modus
+interface Alert { id: string; cause: string; title: string; text: string; end: number; stops: number[]; trips: string[] }
+let alerts: Alert[] = [];
+const alertsByStop = new Map<number, Alert[]>();
+const alertsByTrip = new Map<string, Alert[]>();
+const CAUSE: Record<string, string> = {
+  CONSTRUCTION: 'Bauarbeiten', MAINTENANCE: 'Unterhalt', WEATHER: 'Wetter', TECHNICAL_PROBLEM: 'Technische Störung',
+  ACCIDENT: 'Unfall', STRIKE: 'Streik', DEMONSTRATION: 'Kundgebung', POLICE_ACTIVITY: 'Polizeieinsatz',
+  MEDICAL_EMERGENCY: 'Sanitätseinsatz', HOLIDAY: 'Feiertag',
+};
+const causeText = (a: Alert) => CAUSE[a.cause] ?? 'Hinweis';
 let chartMin = 0, chartMax = 1;
 const modes = [true, true, true]; // Zug, Tram, Bus
 
@@ -314,6 +340,7 @@ function select(index: number, m: Mode = mode) {
   stopKey = '';
   $('train').hidden = index < 0;
   $('top').hidden = index >= 0;
+  $('alerts').hidden = index >= 0 || !alerts.length;
   if (index < 0) { src('oev-ghost')?.setData(empty); src('oev-selected')?.setData(empty); }
   setMode(index < 0 ? 'free' : m);
   renderPanels();
@@ -439,6 +466,9 @@ function renderPanels() {
       + `${dot(s.delay)}${delayText(s.delay)}</small>`
     : `Hält in <b>${name(s.nextStop)}</b><small>${s.nextStop < n - 1 ? `Abfahrt ${clock(t.ad[s.nextStop])}` : 'Endstation'} · `
       + `${dot(s.delay)}${delayText(s.delay)}</small>`;
+  for (const a of alertsByTrip.get(t.id) ?? []) {
+    $('tr-status').insertAdjacentHTML('beforeend', `<small class="warn">⚠ ${esc(causeText(a))}: ${esc(a.title)}</small>`);
+  }
 
   const key = `${selected}:${s.nextStop}:${s.moving}`;
   if (key === stopKey) return;
@@ -559,6 +589,20 @@ function wireUi() {
     if (e.code === 'Escape') select(-1);
   });
 
+  map.on('click', 'oev-alerts', (e) => {
+    const f = e.features?.[0];
+    if (f) showAlerts(Number(f.properties.id), (f.geometry as GeoJSON.Point).coordinates as [number, number]);
+  });
+  map.on('mouseenter', 'oev-alerts', () => { map.getCanvas().style.cursor = 'pointer'; });
+  map.on('mouseleave', 'oev-alerts', () => { map.getCanvas().style.cursor = ''; });
+  $('alert-list').addEventListener('click', (e) => {
+    const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-stop]');
+    const stop = li && day.stops.find((s) => s.id === Number(li.dataset.stop));
+    if (!stop) return;
+    if (mode !== 'free') setMode('free');
+    map.flyTo({ center: stop.p, zoom: Math.max(map.getZoom(), 13.5), duration: 1800 });
+    showAlerts(stop.id, stop.p);
+  });
   map.on('click', 'oev-trains', (e) => {
     const i = e.features?.[0]?.properties?.i;
     if (i != null) select(Number(i), mode === 'free' ? 'free' : mode);
@@ -571,6 +615,50 @@ function wireUi() {
 }
 
 let liveClock = () => simT;
+let alertPopup: maplibregl.Popup | null = null;
+
+/** Meldungen einer Haltestelle als Sprechblase auf der Karte. */
+function showAlerts(stopId: number, at: [number, number]) {
+  const list = alertsByStop.get(stopId) ?? [];
+  if (!list.length) return;
+  const name = day.stops.find((s) => s.id === stopId)?.n ?? '';
+  const until = (a: Alert) => (a.end ? ` · bis ${new Date(a.end * 1000).toLocaleString('de-CH', { timeZone: 'Europe/Zurich', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : '');
+  const html = `<div class="alert-pop"><h3>${esc(name)}</h3>` + list.slice(0, 6).map((a) =>
+    `<p><b>${esc(a.title)}</b><small>${esc(causeText(a))}${until(a)}</small>${esc(a.text)}</p>`).join('')
+    + (list.length > 6 ? `<p><small>und ${list.length - 6} weitere</small></p>` : '') + '</div>';
+  alertPopup?.remove();
+  alertPopup = new maplibregl.Popup({ maxWidth: '340px', offset: 12 }).setLngLat(at).setHTML(html).addTo(map);
+}
+
+async function refreshAlerts() {
+  let payload: { alerts: Alert[] } | null = null;
+  try {
+    const r = await fetch('api/alerts', { cache: 'no-store' });
+    if (r.ok) payload = await r.json();
+  } catch { /* ohne Störungsdaten weiter */ }
+  if (!payload) return;
+  alerts = payload.alerts;
+  alertsByStop.clear();
+  alertsByTrip.clear();
+  for (const a of alerts) {
+    for (const s of a.stops) alertsByStop.set(s, [...(alertsByStop.get(s) ?? []), a]);
+    for (const t of a.trips) alertsByTrip.set(t, [...(alertsByTrip.get(t) ?? []), a]);
+  }
+  const byId = new Map(day.stops.map((s) => [s.id, s]));
+  src('oev-alerts')?.setData({
+    type: 'FeatureCollection',
+    features: [...alertsByStop.keys()].filter((id) => byId.has(id)).map((id) => ({
+      type: 'Feature', properties: { id }, geometry: { type: 'Point', coordinates: byId.get(id)!.p },
+    })),
+  });
+  // Liste: Meldungen mit Ort, akute Ursachen vor Bauarbeiten
+  const rank = (a: Alert) => (a.cause === 'CONSTRUCTION' || a.cause === 'MAINTENANCE' ? 1 : 0);
+  const withStop = alerts.filter((a) => a.stops.length).sort((a, b) => rank(a) - rank(b));
+  $('alert-list').innerHTML = withStop.slice(0, 8).map((a) =>
+    `<li data-stop="${a.stops[0]}"><span class="warn-dot">!</span><span><b>${esc(a.title)}</b><small>${esc(causeText(a))}</small></span></li>`).join('');
+  document.querySelector('#alerts h2')!.textContent = `Störungen und Hinweise (${alerts.length})`;
+  $('alerts').hidden = selected >= 0 || !alerts.length;
+}
 
 async function fetchLive(): Promise<LivePayload | null> {
   try {
@@ -655,6 +743,8 @@ async function start() {
       stopKey = '';
       buildChart();
     }, 30_000);
+    refreshAlerts();
+    setInterval(refreshAlerts, 300_000);
     // Zwischen zwei Abrufen läuft die Uhr in Echtzeit weiter.
     liveClock = () => syncedT + (performance.now() - syncedAt) / 1000;
   }

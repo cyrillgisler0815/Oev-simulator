@@ -37,7 +37,8 @@ pip install -r server/requirements.txt
 # Fahrplan von opentransportdata.swiss ("Timetable 2026 (GTFS)") entpacken, dann:
 python3 pipeline/build_data.py --gtfs /pfad/zum/entpackten/gtfs
 npm run build
-export OEV_API_KEY=...        # Schlüssel für GTFS-RT von api-manager.opentransportdata.swiss
+export OEV_API_KEY=...        # Token für GTFS-RT von api-manager.opentransportdata.swiss
+export OEV_SA_KEY=...         # Token für GTFS-SA (optional): Störungsmarker an Haltestellen und Hinweise bei Fahrten
 python3 server/live.py        # http://localhost:8787, schaltet automatisch auf Live
 ```
 
@@ -72,7 +73,7 @@ da die offenen Daten keine GPS-Positionen enthalten.
 
 ## Nächste Etappen
 
-1. Störungsmeldungen (GTFS-SA) und tatsächliche Wagenformation (Train Formation Service) einbinden
+1. Tatsächliche Wagenformation (Train Formation Service) einbinden
 2. Trams und Busse weiterer Städte; Busse auf dem Strassennetz statt Luftlinie
 3. Raum-Zeit-Würfel («3D-Fahrplan») und Vergleich mehrerer Tage
 4. Bahnhofsansicht mit Anschlüssen, Disponenten-Spiel
