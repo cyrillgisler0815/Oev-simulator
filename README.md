@@ -43,8 +43,12 @@ Er braucht einen kleinen Server, damit der API-Schlüssel nicht im Browser liegt
 ```bash
 npm install && npm run build  # einmalig bzw. nach Änderungen am Code
 pip install -r server/requirements.txt
-# Fahrplan "Timetable 2026 (GTFS2020)" von opentransportdata.swiss herunterladen und vollständig entpacken
-# (der Ordner enthält stop_times.txt, rund 3,7 GB). Danach jeden Tag den Fahrplan des Tages erzeugen:
+# Fahrplan "Timetable 2026 (GTFS2020)" herunterladen (rund 290 MB) und vollständig entpacken
+# (der Ordner enthält stop_times.txt, rund 3,7 GB). Die Datei gilt für das ganze Fahrplanjahr und wird
+# von opentransportdata.swiss bei Fahrplanänderungen aktualisiert:
+curl -L -o gtfs.zip https://data.opentransportdata.swiss/dataset/timetable-2026-gtfs2020/permalink
+unzip gtfs.zip -d gtfs
+# Danach jeden Tag den Fahrplan des Tages erzeugen:
 python3 pipeline/build_data.py --gtfs /pfad/zum/entpackten/gtfs
 export OEV_API_KEY=...        # Token für GTFS-RT von api-manager.opentransportdata.swiss
 export OEV_SA_KEY=...         # Token für GTFS-SA (optional): Störungen an Haltestellen, Fahrten und Linien; geplante Meldungen der nächsten 7 Tage
