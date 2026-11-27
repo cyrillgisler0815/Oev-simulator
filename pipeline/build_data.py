@@ -57,8 +57,7 @@ LOCAL_PRODUCTS = {"Tram": 1, "Bus": 2, "BUS": 2}
 LOCAL_BBOX = (5.9, 45.8, 10.5, 47.85)
 # Trams und Busse werden in Kacheln dieser Grösse (Grad lon/lat, rund 15 km) aufgeteilt und im Browser nachgeladen.
 CELL = (0.2, 0.14)
-STOPS_URL = ("https://data.opentransportdata.swiss/dataset/39e5f264-257a-4f3f-bccc-5322c37058c5/resource/"
-             "38ae9c04-05e4-4420-8c56-250ac6f4eb2f/download/actual-date-swiss-service-point.csv")
+STOPS_URL = "https://data.opentransportdata.swiss/dataset/service-point-v2/permalink"  # immer die aktuelle Tagesdatei
 FORMATION_URL = ("https://data.sbb.ch/api/explore/v2.1/catalog/datasets/jahresformation/exports/csv"
                  "?select=zug%2Cblock_bezeichnung%2Ccount(*)%20as%20n&group_by=zug%2Cblock_bezeichnung&limit=-1")
 # Segmente reiner Tram-/Stadtbahnbetreiber werden für Züge nicht befahren.
