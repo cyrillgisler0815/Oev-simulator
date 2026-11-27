@@ -147,7 +147,9 @@ export class TrainLayer implements maplibregl.CustomLayerInterface {
   private lit(base: V3, n: V3): V3 {
     const L = this.look!;
     const sun = Math.max(0, n[0] * L.sunDir[0] + n[1] * L.sunDir[1] + n[2] * L.sunDir[2]);
-    return [0, 1, 2].map((i) => base[i] * (L.ambient[i] * 0.78 + L.sunColor[i] * sun * 0.62)) as V3;
+    // Nachts leuchten die Fahrzeuge selbst (Innenbeleuchtung), sonst gehen sie auf der dunklen Karte unter.
+    const glow = 0.55 * L.night;
+    return [0, 1, 2].map((i) => base[i] * (L.ambient[i] * 0.78 + L.sunColor[i] * sun * 0.62 + glow)) as V3;
   }
 
   /**

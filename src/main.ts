@@ -215,8 +215,8 @@ function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCo
       'circle-color': colorByClass, 'circle-stroke-color': '#191919',
       'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 6, 0.5, 10, 1.5],
       // Aus der Nähe übernehmen die 3D-Fahrzeuge; die Punkte bleiben unsichtbar anklickbar.
-      'circle-opacity': ['interpolate', ['linear'], ['zoom'], 14, 1, 15.5, 0],
-      'circle-stroke-opacity': ['interpolate', ['linear'], ['zoom'], 14, 1, 15.5, 0],
+      'circle-opacity': ['interpolate', ['linear'], ['zoom'], 15.5, 1, 17, 0],
+      'circle-stroke-opacity': ['interpolate', ['linear'], ['zoom'], 15.5, 1, 17, 0],
     },
   });
   ensureBodies();
