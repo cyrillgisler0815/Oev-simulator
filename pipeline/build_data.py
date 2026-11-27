@@ -8,6 +8,8 @@ Quellen (alle frei nutzbar, Quellenangabe nötig):
   * Haltestellen: opentransportdata.swiss, Dienststellen-Verzeichnis (Koordinaten)
   * Fahrzeuge:    data.sbb.ch, Jahresformation (geplanter Fahrzeugtyp je Zugnummer)
   * Bahnsteige:   data.sbb.ch, Perron (Mittelpunkt, Länge, Fläche je Perron)
+  * Strassen:     swisstopo, swissTNE Base (Strassennetz für die Busse, optional mit --roads)
+  * Gleise:       swisstopo, swissTLM3D (Einzelgleise in Bahnhöfen, optional mit --tracks)
 
 Ausgabe (public/data/):
   * network.json         Streckensegmente als Polylinien (WGS84)
@@ -551,9 +553,14 @@ def read_trips(ist_csv: Path, net: Network, points: dict):
 
 def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path,
           gtfs_dir: Path | None = None, date: datetime | None = None, perron_json: Path | None = None,
-          quays_gtfs: Path | None = None) -> None:
+          quays_gtfs: Path | None = None, roads_gpkg: Path | None = None, tracks_gpkg: Path | None = None) -> None:
     print("Lese Schienennetz …")
     net = Network(gpkg)
+    roads = None
+    if roads_gpkg:
+        import roads as road_module  # braucht pyogrio, shapely, numpy
+        print("Lese Strassennetz …")
+        roads = road_module.Roads(roads_gpkg, CACHE / "bus_routes.json")
     print(f"  {len(net.node_xy)} Knoten, {len(net.edges)} Segmente")
 
     points = read_service_points(stops_csv)
@@ -589,6 +596,7 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
     quay_meta: list[tuple[int, str]] = []  # (Bahnhof, Gleis) je Haltekante
     trips = []
     unrouted = 0
+    road_hits = 0
 
     for tid, rows in raw.items():
         rows.sort(key=lambda r: (r["pd"], r["pa"]))
@@ -629,6 +637,16 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
                 if key not in pair_idx:
                     on_rail = mode < 2 and not key[0].startswith("sp:") and not key[1].startswith("sp:")
                     path = net.route(*key, tram=mode == 1) if on_rail else None
+                    if path is None and mode == 2 and roads is not None:
+                        # Bus: Weg über das Strassennetz, als Koordinatenliste statt Gleiskanten
+                        ends = []
+                        for node, number in ((key[0], rows[i - 1]["bp"]), (key[1], r["bp"])):
+                            lon, lat = stops[stop_idx[node]]["p"] if node in stop_idx else points[number][1:]
+                            ends.append((number, *platforms.wgs84_to_lv95(lon, lat)))
+                        coords = roads.route(ends[0], ends[1], lv95_to_wgs84)
+                        if coords:
+                            path = {"g": coords}
+                            road_hits += 1
                     if path is None and mode < 2:
                         unrouted += 1
                     pair_idx[key] = len(pairs)
@@ -656,7 +674,10 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
     print(f"  {counts[0]} Züge, {counts[1]} Tram- und {counts[2]} Busfahrten, "
           f"{sum(1 for t in trips if 'v' in t)} mit Fahrzeugtyp")
     print(f"  {len(trips)} Fahrten im Schweizer Netz, {len(stops)} Haltestellen, "
-          f"{len(pairs)} Abschnitte ({unrouted} Schienenabschnitte ohne Route → Luftlinie)")
+          f"{len(pairs)} Abschnitte ({unrouted} Schienenabschnitte ohne Route → Luftlinie, "
+          f"{road_hits} Busabschnitte auf Strassen)")
+    if roads is not None:
+        roads.save()
 
     OUT.mkdir(parents=True, exist_ok=True)
     dump = lambda obj, path: path.write_text(
@@ -697,6 +718,59 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
                 shifted += 1
         print(f"  {shifted} von {len(quays)} Haltekanten auf die Gleisachse neben dem Perron gelegt")
 
+    # Einzelgleise: Zufahrtsstücke auf den echten Gleisen (swissTLM3D) für Halte mit bekannter Haltekante
+    approaches: list[dict] = []
+    if tracks_gpkg and quays:
+        import tracks as track_module  # braucht pyogrio, shapely, numpy
+        import numpy as np
+        print("Lese Einzelgleise …")
+        tlm = track_module.Tracks(tracks_gpkg)
+        base_cache: dict[int, object] = {}
+        done: dict[tuple, int] = {}
+
+        def base(pair: int):
+            if pair not in base_cache:
+                pts = []
+                for ref in pairs[pair] if isinstance(pairs[pair], list) else []:
+                    c = net.edges[abs(ref) - 1]["pts"]
+                    c = c if ref > 0 else c[::-1]
+                    pts.extend(c[1:] if pts else c)
+                base_cache[pair] = np.array(pts) if len(pts) >= 2 else None
+            return base_cache[pair]
+
+        for t in trips:
+            q = t.get("q")
+            if not q or t.get("m"):
+                continue
+            starts, ends = [], []
+            for i, pair in enumerate(t["pr"]):
+                for qi, at_end, out in ((q[i], False, starts), (q[i + 1], True, ends)):
+                    key = (pair, qi, at_end)
+                    if qi < 0:
+                        out.append(-1)
+                        continue
+                    if key not in done:
+                        b = base(pair)
+                        found = tlm.approach(platforms.wgs84_to_lv95(*quays[qi][:2]), b, at_end) if b is not None else None
+                        if found:
+                            coords, join_u = found
+                            import shapely
+                            coords = shapely.get_coordinates(shapely.simplify(shapely.LineString(coords), 0.4))
+                            approaches.append({"u": round(join_u, 1), "g": [round(float(v), 6) for x, y in coords
+                                                                                for v in lv95_to_wgs84(float(x), float(y))]})
+                            done[key] = len(approaches) - 1
+                        else:
+                            done[key] = -1
+                    out.append(done[key])
+            # An einem Halt unterwegs gilt die Zufahrt nur, wenn Ankunft und Abfahrt beide eine haben;
+            # sonst würde der Zug beim Wechsel zwischen den beiden Darstellungen springen.
+            for i in range(1, len(starts)):
+                if (ends[i - 1] >= 0) != (starts[i] >= 0):
+                    ends[i - 1] = starts[i] = -1
+            if any(v >= 0 for v in starts + ends):
+                t["as"], t["ae"] = starts, ends
+        print(f"  {len(approaches)} Zufahrten auf Einzelgleisen, {sum(1 for v in done.values() if v < 0)} ohne passendes Gleis")
+
     date = f"{day:%Y-%m-%d}"
     prefix = "schedule" if gtfs_dir else "day"
 
@@ -718,7 +792,8 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
             cells[f"{math.floor(lon / CELL[0])}_{math.floor(lat / CELL[1])}"].append(t)
     main = pack([t for t in trips if not t.get("m")])
     main.update({"date": date, "source": "© opentransportdata.swiss – " + ("Fahrplan" if gtfs_dir else "Ist-Daten"),
-                 "cell": CELL, "chunks": {k: len(v) for k, v in sorted(cells.items())}, "quays": quays})
+                 "cell": CELL, "chunks": {k: len(v) for k, v in sorted(cells.items())}, "quays": quays,
+                 "approaches": approaches})
     dump(main, OUT / f"{prefix}-{date}.json")
     chunk_dir = OUT / f"{prefix}-{date}-local"
     if chunk_dir.exists():
@@ -757,6 +832,8 @@ def main() -> None:
     ap.add_argument("--ist", type=Path, help="Ist-Daten-CSV (sonst Download des neuesten Tages)")
     ap.add_argument("--gtfs", type=Path, help="entpackter statischer GTFS-Fahrplan: baut den Fahrplan für den Live-Modus")
     ap.add_argument("--date", help="Fahrplantag für --gtfs (JJJJ-MM-TT, Standard: heute, Zeitzone Zürich)")
+    ap.add_argument("--roads", type=Path, help="swissTNE Base als GeoPackage: Busse auf Strassen (sonst gerade Linien)")
+    ap.add_argument("--tracks", type=Path, help="swissTLM3D als GeoPackage: Züge auf den Einzelgleisen der Bahnhöfe")
     ap.add_argument("--quays", type=Path, help="entpackter GTFS-Fahrplan: geplante Gleise (Haltekanten) für den Replay-Tag")
     ap.add_argument("--net", type=Path, help="Schienennetz-GeoPackage (sonst Download)")
     ap.add_argument("--stops", type=Path, help="Dienststellen-CSV (sonst Download)")
@@ -773,7 +850,7 @@ def main() -> None:
         date = (datetime.strptime(args.date, "%Y-%m-%d") if args.date
                 else datetime.now(ZoneInfo("Europe/Zurich")).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0))
     perron = args.perron or download(platforms.PERRON_URL, CACHE / "perron.json")
-    build(ist, gpkg, stops, formation, args.gtfs, date, perron, args.quays)
+    build(ist, gpkg, stops, formation, args.gtfs, date, perron, args.quays, args.roads, args.tracks)
 
 
 if __name__ == "__main__":

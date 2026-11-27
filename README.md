@@ -6,8 +6,8 @@
 - Farbe = gemessene Verspätung (Ist-Daten von opentransportdata.swiss).
 - Zug anklicken: Halte mit Soll-Zeit und Verspätung, «Verfolgen» und «Mitfahren» (Kamera fährt mit).
 - «Geisterzug»: gestrichelte Linie zur Position, an der der Zug laut Fahrplan wäre.
-- Trams und Busse der ganzen Schweiz (rund 135'000 Fahrten pro Tag): Trams auf den echten Gleisen, Busse in gerader Linie
-  zwischen den Haltestellen. Sie liegen in Kacheln von rund 15 km und werden beim Hineinzoomen (ab Zoomstufe 10) nachgeladen.
+- Trams und Busse der ganzen Schweiz (rund 135'000 Fahrten pro Tag): Trams auf den echten Gleisen, Busse auf den
+  Strassen (Routing über swissTNE Base; ohne `--roads` in gerader Linie). Sie liegen in Kacheln von rund 15 km und werden beim Hineinzoomen (ab Zoomstufe 10) nachgeladen.
 - Fahrzeugtyp mit Foto: für SBB-Züge aus der Jahresformation, sonst ein Symbolbild des Betreibers.
 - Filter Züge / Tram / Bus, Sprung Schweiz ↔ Bern.
 - 3D: Häuser mit echten Höhen (swisstopo), Gelände, Gleisbett mit Schienen, eigene 3D-Fahrzeuge (Wagen mit Fenstern,
@@ -15,9 +15,12 @@
 - Fahrzeugformen je Typ: Doppelstöcker, Lokomotive mit Wagen, Gliederzüge mit Faltenbalg, Türen, Drehgestelle, Stromabnehmer.
 - Bahnsteige mit Perrondächern: SBB-Bahnhöfe aus den Perrondaten (Länge, Fläche), an den Haltekanten des Fahrplans
   ausgerichtet; übrige Bahnhöfe mit bekannten Haltekanten je Gleis ein Perron, sonst schematisch.
-- Züge halten am geplanten Gleis: die Haltekante je Halt kommt aus dem Fahrplan, die Strecke wird dort auf das Gleis
-  neben dem Perron verschoben und der Zug hält mit seiner Mitte an der Haltekante. Ausnahme: Bahnhöfe, deren
-  Netzknoten über 100 m neben den Gleisen liegt (z. B. Bern, Basel SBB); dort fahren die Züge auf der Netzlinie.
+- Züge halten am geplanten Gleis: die Haltekante je Halt kommt aus dem Fahrplan. Ein- und Ausfahrt verlaufen auf den
+  Einzelgleisen aus swissTLM3D (rund 900 m bis zur Einmündung in die Strecke), der Zug hält mit seiner Mitte an der
+  Haltekante. Wo kein Gleisweg gefunden wird, wird die Strecke seitlich auf das Gleis verschoben.
+- Echte Dachformen (swissBUILDINGS3D 3.0) für Bern, Zürich, Basel, Genf, Lausanne, Luzern, Winterthur, St. Gallen,
+  Lugano und Biel: `python3 pipeline/buildings.py` (braucht `ogr2ogr` aus gdal-bin), Kacheln in `public/data/b3d/`.
+  Ausserhalb dieser Gebiete zeigt die Karte die einfacheren Gebäude aus den swisstopo-Kartenkacheln.
 - Tageslicht nach Sonnenstand (live: jetzt, Replay: Uhrzeit des Tages) mit Dämmerung und Nachtlook, Fenster leuchten nachts.
 - «Mitfahren» ist eine Führerstandskamera: Augenhöhe auf der Zugspitze, Blick entlang der Strecke.
 - Zeitleiste mit Tagesverlauf der Verspätungen; Wiedergabe von 1× bis 300×.
@@ -64,6 +67,19 @@ Der Fahrplan muss täglich neu gebaut werden (`--gtfs`).
 Die Kacheln und der Tagesfahrplan sind zu gross fürs Repository und werden mit `npm run data` bzw. `--gtfs` erzeugt.
 Der Live-Server liefert sie gepackt aus.
 
+## Zusätzliche Rohdaten
+
+Für Busse auf Strassen und Einzelgleise braucht die Aufbereitung zwei grosse Datensätze von swisstopo
+(einmalig herunterladen und entpacken, zusammen rund 12 GB):
+
+```bash
+pip install pyogrio shapely numpy
+# swissTNE Base (GeoPackage, 1 GB gepackt) und swissTLM3D (GeoPackage, 4,8 GB gepackt) von data.geo.admin.ch
+python3 pipeline/build_data.py --roads swissTNE_Base_….gpkg --tracks SWISSTLM3D_….gpkg [--gtfs … | --ist … --quays …]
+```
+
+Die Bus-Routen werden in `.cache/bus_routes.json` zwischengespeichert, spätere Läufe sind schnell.
+
 ## Daten aktualisieren
 
 ```bash
@@ -86,6 +102,9 @@ da die offenen Daten keine GPS-Positionen enthalten.
 | Fahrzeugtyp je Zugnummer | [Jahresformation](https://data.sbb.ch/explore/dataset/jahresformation/), © SBB |
 | Fahrzeugfotos | Wikimedia Commons, Urheber und Lizenz je Bild in `public/data/vehicles.json` und in der App |
 | Bahnsteige | [Perron](https://data.sbb.ch/explore/dataset/perron/), © SBB |
+| Strassen für Busse | [swissTNE Base](https://www.swisstopo.admin.ch/de/landschaftsmodell-swisstne-base), © swisstopo |
+| Einzelgleise | [swissTLM3D](https://www.swisstopo.admin.ch/de/landschaftsmodell-swisstlm3d), © swisstopo |
+| Gebäude mit Dachformen | [swissBUILDINGS3D 3.0](https://www.swisstopo.admin.ch/de/landschaftsmodell-swissbuildings3d-3-0-beta), © swisstopo |
 | Basiskarte, Luftbild | swisstopo Vector Tiles, © swisstopo |
 | Gelände | Mapterhorn, © Mapterhorn und Datenlieferanten |
 

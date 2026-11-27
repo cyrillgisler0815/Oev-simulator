@@ -7,6 +7,7 @@ import { Sample, TrainState, activeTrains, bearingAhead, dayProfile, delayClass,
 import { Look, css, hex, lookAt, zurichOffsetMs } from './sun';
 import { Body, TrainLayer } from './train3d';
 import { vehicle3d } from './vehicles3d';
+import { BuildingLayer } from './buildings3d';
 
 const STYLES: Record<string, string> = {
   light: 'https://vectortiles.geo.admin.ch/styles/ch.swisstopo.lightbasemap.vt/style.json',
@@ -22,6 +23,7 @@ const skyFor = (look: { sky: string; horizon: string }) => ({
 });
 const BASE_URL = 'https://vectortiles.geo.admin.ch/tiles/ch.swisstopo.base.vt/v1.0.0/tiles.json';
 const trainLayer = new TrainLayer();
+const buildingLayer = new BuildingLayer();
 
 const DELAY_RGB = [...COLORS, UNKNOWN].map(hex);
 let look: Look = lookAt(Date.now(), 46.95, 7.44);
@@ -98,7 +100,8 @@ map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bott
 function addOverlay(network: GeoJSON.FeatureCollection, stops: GeoJSON.FeatureCollection) {
   if (online) {
     map.addSource('oev-dem', { type: 'raster-dem', tiles: [TERRAIN_TILES], encoding: 'terrarium', tileSize: 512, maxzoom: 13 });
-    map.setTerrain({ source: 'oev-dem', exaggeration: 1.3 });
+    // Ohne Überhöhung: die vermessenen Gebäude stehen auf ihrer echten Höhe über Meer
+    map.setTerrain({ source: 'oev-dem', exaggeration: 1 });
   }
   map.setSky(skyFor(look));
   map.addSource('oev-net', { type: 'geojson', data: network });
@@ -247,7 +250,16 @@ let baseStyle = 'light';
 let styleBeforeRide = '';
 
 function ensureBodies() {
+  if (!map.getLayer('oev-b3d') && map.getLayer('oev-trains')) map.addLayer(buildingLayer, 'oev-selected');
   if (!map.getLayer('oev-bodies3d') && map.getLayer('oev-trains')) map.addLayer(trainLayer, 'oev-selected');
+}
+
+/** Vermessene Gebäude laden und die einfachen Klötze dort ausblenden. */
+function updateBuildings() {
+  buildingLayer.update();
+  if (map.getLayer('oev-buildings')) {
+    map.setLayoutProperty('oev-buildings', 'visibility', buildingLayer.active ? 'none' : 'visible');
+  }
 }
 map.on('style.load', () => { if (map.getSource('oev-net')) ensureBodies(); });
 
@@ -260,7 +272,7 @@ function setBaseStyle(name: string) {
       if (!prev) return next;
       const sources = { ...next.sources };
       for (const [id, src] of Object.entries(prev.sources)) if (id.startsWith('oev-')) sources[id] = src;
-      const mine = prev.layers.filter((l) => l.id.startsWith('oev-') && l.id !== 'oev-bodies3d').map((l) => {
+      const mine = prev.layers.filter((l) => l.id.startsWith('oev-') && l.id !== 'oev-bodies3d' && l.id !== 'oev-b3d').map((l) => {
         if (!l.id.startsWith('oev-net')) return l;
         return { ...l, paint: { ...(l as any).paint, 'line-color': name === 'imagery' ? '#ffffff' : '#2b2b2b' } } as typeof l;
       });
@@ -430,6 +442,7 @@ function updateLook() {
   const c = map.getCenter();
   look = lookAt(ms, c.lat, c.lng);
   trainLayer.setLook(look);
+  buildingLayer.setLook(look);
   const peak = Math.max(...look.sunColor, 0.001);
   const day01 = 1 - look.night;
   map.setLight({
@@ -866,7 +879,8 @@ async function start() {
 
   wireUi();
   setSpeed(speed);
-  map.on('moveend', () => { loadVisibleChunks(); });
+  map.on('moveend', () => { loadVisibleChunks(); updateBuildings(); });
+  buildingLayer.loadIndex().then((ok) => { if (ok) updateBuildings(); });
   loadVisibleChunks();
   if (live) liveSeries.push(sample(day, simT, modes));
   buildChart();
@@ -914,7 +928,7 @@ async function start() {
   requestAnimationFrame(frame);
 
   // Für Tests und zum Ausprobieren in der Konsole.
-  Object.assign(window, { oev: { map, day, live, layer: trainLayer, trainLine: (s: TrainState) => trainLine(day, s, vehicle3d(s.trip).spec.length), updateLook, getLook: () => look, select, setMode, setSpeed, setTime: (t: number) => { simT = t; }, trains: () => trains } });
+  Object.assign(window, { oev: { map, day, live, layer: trainLayer, buildings: buildingLayer, trainLine: (s: TrainState) => trainLine(day, s, vehicle3d(s.trip).spec.length), updateLook, getLook: () => look, select, setMode, setSpeed, setTime: (t: number) => { simT = t; }, trains: () => trains } });
 }
 
 start().catch((err) => {
