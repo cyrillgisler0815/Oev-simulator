@@ -31,7 +31,7 @@ void main() {
   vec3 flat_ = vec3(0.60, 0.60, 0.58);
   vec3 base = n.z > 0.97 ? flat_ : (n.z > 0.25 ? roof : wall);
   float sun = max(dot(n, u_sun), 0.0);
-  o_col = vec4(base * (u_ambient * 0.72 + u_sunColor * sun * 0.6), 1.0);
+  o_col = vec4(base * (u_ambient * 0.92 + u_sunColor * sun * 0.55), 1.0);
 }`;
 
 /** LV95 -> WGS84 (Näherungsformel von swisstopo) */
