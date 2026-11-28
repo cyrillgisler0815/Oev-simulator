@@ -42,6 +42,7 @@ Er braucht einen kleinen Server, damit der API-Schlüssel nicht im Browser liegt
 
 ```bash
 npm install && npm run build  # einmalig bzw. nach Änderungen am Code
+python3 -m venv .venv && source .venv/bin/activate   # eigene Python-Umgebung (in jedem neuen Terminal: source .venv/bin/activate)
 pip install -r server/requirements.txt
 # Fahrplan "Timetable 2026 (GTFS2020)" herunterladen (rund 290 MB) und vollständig entpacken
 # (der Ordner enthält stop_times.txt, rund 3,7 GB). Die Datei gilt für das ganze Fahrplanjahr und wird
