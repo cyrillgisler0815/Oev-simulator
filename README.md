@@ -54,6 +54,8 @@ python3 pipeline/build_data.py --gtfs /pfad/zum/entpackten/gtfs
 export OEV_API_KEY=...        # Token für GTFS-RT von api-manager.opentransportdata.swiss
 export OEV_SA_KEY=...         # Token für GTFS-SA (optional): Störungen an Haltestellen, Fahrten und Linien; geplante Meldungen der nächsten 7 Tage
 export OEV_FORMATION_KEY=...  # Token für den Train Formation Service (optional): Wagenreihung, Gleise, echte Zuglänge
+export OEV_GTFS_DIR=/pfad/zum/entpackten/gtfs   # optional: Fahrplan des neuen Tages automatisch erzeugen
+# (dazu optional OEV_ROADS und OEV_TRACKS: Pfade zu swissTNE Base und swissTLM3D)
 python3 server/live.py        # http://localhost:8787, schaltet automatisch auf Live
 ```
 

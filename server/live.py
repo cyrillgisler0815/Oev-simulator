@@ -10,6 +10,7 @@ Liefert ausserdem die gebaute App aus dist/ aus. Die API-Schlüssel bleiben auf 
   export OEV_API_KEY=...            # Token für GTFS-RT von api-manager.opentransportdata.swiss
   export OEV_SA_KEY=...             # Token für GTFS-SA (optional, ohne ihn gibt es keine Störungsmeldungen)
   export OEV_FORMATION_KEY=...      # Token für den Train Formation Service (optional): Wagenreihung je Zug
+  export OEV_GTFS_DIR=...           # entpackter GTFS-Fahrplan (optional): Fahrplan des neuen Tages automatisch erzeugen
   npm run build && python3 pipeline/build_data.py --gtfs <entpackter-GTFS-Ordner>
   python3 server/live.py            # http://localhost:8787
 
@@ -21,6 +22,7 @@ import gzip
 import http.server
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -254,9 +256,42 @@ def load_schedule(_current: Schedule | None = None) -> Schedule:
             SCHEDULE.update(stamp=stamp, value=schedule)
             today = datetime.now(TZ).strftime("%Y-%m-%d")
             if schedule.date != today:
-                print(f"Hinweis: Der Fahrplan gilt für {schedule.date}, heute ist {today}. "
-                      f"Bitte 'python3 pipeline/build_data.py --gtfs …' laufen lassen.", flush=True)
-        return SCHEDULE["value"]
+                hint = ("er wird jetzt neu erzeugt" if os.environ.get("OEV_GTFS_DIR")
+                        else "bitte 'python3 pipeline/build_data.py --gtfs …' laufen lassen oder OEV_GTFS_DIR setzen")
+                print(f"Hinweis: Der Fahrplan gilt für {schedule.date}, heute ist {today}; {hint}.", flush=True)
+        schedule = SCHEDULE["value"]
+    if schedule.date != datetime.now(TZ).strftime("%Y-%m-%d"):
+        rebuild_schedule()
+    return schedule
+
+
+# Automatischer Tageswechsel: mit OEV_GTFS_DIR (entpackter GTFS-Fahrplan) erzeugt der Server den Fahrplan
+# des neuen Tages selbst. Optional auch mit Strassen und Einzelgleisen (OEV_ROADS, OEV_TRACKS: GeoPackages).
+REBUILD: dict = {"running": False, "last_try": 0.0}
+
+
+def rebuild_schedule() -> None:
+    gtfs = os.environ.get("OEV_GTFS_DIR")
+    with SCHEDULE_LOCK:
+        if not gtfs or REBUILD["running"] or time.time() - REBUILD["last_try"] < 1800:
+            return
+        REBUILD.update(running=True, last_try=time.time())
+
+    def run() -> None:
+        cmd = [sys.executable, str(ROOT / "pipeline" / "build_data.py"), "--gtfs", gtfs]
+        for flag, env in (("--roads", "OEV_ROADS"), ("--tracks", "OEV_TRACKS")):
+            if os.environ.get(env):
+                cmd += [flag, os.environ[env]]
+        print(f"{time.strftime('%H:%M:%S')} Erzeuge den Fahrplan für heute …", flush=True)
+        try:
+            done = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+            tail = (done.stdout + done.stderr).strip().splitlines()[-3:]
+            state = "fertig" if done.returncode == 0 else "fehlgeschlagen"
+            print(f"{time.strftime('%H:%M:%S')} Fahrplan {state}: {' | '.join(tail)}", flush=True)
+        finally:
+            REBUILD["running"] = False
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 def poll(endpoint: str, seconds: int, produce) -> None:
