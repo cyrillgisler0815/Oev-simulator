@@ -28,6 +28,7 @@ export interface Trip {
   q?: number[];         // Haltekante je Halt (Index in Day.quays), -1 = unbekannt
   as?: number[];        // je Abschnitt: Zufahrt auf Einzelgleisen am Anfang (Index in approaches), -1 = keine
   ae?: number[];        // je Abschnitt: Zufahrt am Ende
+  k?: string;           // Kachel, aus der eine Tram- oder Busfahrt geladen wurde
   // abgeleitet:
   aa: number[];         // Ist-Ankunft
   ad: number[];         // Ist-Abfahrt
@@ -45,10 +46,14 @@ export interface Day {
   byId: Map<string, Trip>;
   /** Haltekanten [lon, lat]: Züge halten auf dem Gleis daneben */
   quays: number[][];
+  /** Gleisnummer je Haltekante ("7", "12"), leer wenn unbekannt */
+  quayTracks: string[];
   /** Trams und Busse liegen in Kacheln (Grad lon/lat) und werden bei Bedarf nachgeladen. */
   cell: [number, number];
   chunks: Record<string, number>;
   loaded: Set<string>;
+  /** Kachel wieder freigeben (ihre Fahrten verschwinden, Haltestellen bleiben) */
+  unloadChunk(key: string): void;
   loadChunk(key: string): Promise<Trip[]>;
   path(pair: number, trip: Trip, seg: number): Path;
   tMin: number;
@@ -362,11 +367,26 @@ export async function loadDay(date: string, net: RawNetwork, kind: 'day' | 'sche
   };
 
   const day: Day = {
-    date: raw.date, stops, trips, byId, quays, path, tMin, tMax,
+    date: raw.date, stops, trips, byId, quays, quayTracks: raw.quayTracks ?? [], path, tMin, tMax, unloadChunk,
     cell: raw.cell ?? [0.2, 0.14], chunks: raw.chunks ?? {}, loaded: new Set(), loadChunk,
   };
 
   /** Kachel laden und anhängen; Haltestellen und Abschnitte werden fortlaufend weiternummeriert. */
+  const stopKeys = new Map<string, number>();
+  stops.forEach((s, i) => stopKeys.set(`${s.id}|${s.m ?? 0}|${s.p[0].toFixed(5)}|${s.p[1].toFixed(5)}`, i));
+
+  function unloadChunk(key: string): void {
+    if (!day.loaded.has(key)) return;
+    day.loaded.delete(key);
+    let w = 0;
+    for (let r = 0; r < trips.length; r++) {
+      const t = trips[r];
+      if (t.k === key) byId.delete(t.id);
+      else trips[w++] = t;
+    }
+    trips.length = w;
+  }
+
   async function loadChunk(key: string): Promise<Trip[]> {
     if (day.loaded.has(key) || !(key in day.chunks)) return [];
     day.loaded.add(key);
@@ -379,12 +399,19 @@ export async function loadDay(date: string, net: RawNetwork, kind: 'day' | 'sche
       day.loaded.delete(key);
       return [];
     }
-    const so = stops.length, po = pairs.length;
-    for (const s of c.stops) stops.push(s);
+    const po = pairs.length;
+    // Haltestellen, die schon aus einer anderen Kachel bekannt sind, nicht doppelt anlegen
+    const stopIndex = c.stops.map((s) => {
+      const key = `${s.id}|${s.m ?? 0}|${s.p[0].toFixed(5)}|${s.p[1].toFixed(5)}`;
+      let i = stopKeys.get(key);
+      if (i === undefined) { i = stops.length; stops.push(s); stopKeys.set(key, i); }
+      return i;
+    });
     for (const p of c.pairs) pairs.push(p);
     for (const t of c.trips) {
-      t.s = t.s.map((i) => i + so);
+      t.s = t.s.map((i) => stopIndex[i]);
       t.pr = t.pr.map((i) => i + po);
+      t.k = key;
       computeTimes(t);
       trips.push(t);
       byId.set(t.id, t);

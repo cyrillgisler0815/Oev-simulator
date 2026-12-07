@@ -4,5 +4,6 @@ __pycache__
 dist
 node_modules
 public/data/*-local/
+public/data/*-stations.json
 public/data/b3d/
 public/data/schedule-*.json

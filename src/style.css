@@ -52,6 +52,24 @@ h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .car.closed, .car.none { background: #2c2f34; color: var(--ink-2); }
 #tr-stops small { color: var(--ink-2); font-weight: 400; }
 #tr-photo { margin: 0 0 8px; }
+.search { position: relative; margin: 0 0 10px; }
+#search { width: 100%; font: inherit; color: var(--ink); background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--hair); border-radius: 8px; padding: 6px 10px; }
+#search:focus { outline: 2px solid var(--series); outline-offset: 1px; }
+#search-results { position: absolute; z-index: 5; left: 0; right: 0; top: 100%; margin: 4px 0 0; padding: 4px;
+  list-style: none; background: #191919; border: 1px solid var(--hair); border-radius: 8px; max-height: 50vh; overflow-y: auto; }
+#search-results li { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+#search-results li[aria-selected="true"], #search-results li:hover { background: rgba(255, 255, 255, 0.1); }
+#search-results small { color: var(--ink-2); margin-left: auto; white-space: nowrap; }
+#bd-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+#bd-table th { text-align: left; font-weight: 400; color: var(--ink-2); font-size: 11px; padding: 6px 4px 4px; }
+#bd-table td { padding: 5px 4px; border-top: 1px solid var(--hair); vertical-align: top; }
+#bd-table tbody tr { cursor: pointer; }
+#bd-table tbody tr:hover { background: rgba(255, 255, 255, 0.06); }
+#bd-table td.dest { width: 100%; }
+#bd-table td.gone { color: var(--critical); }
+#bd-table .badge { min-width: 32px; font-size: 11px; }
+#bd-alerts small { display: block; margin: 8px 0 0; color: var(--ink); }
 #tr-photo img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px;
   background: rgba(255, 255, 255, 0.06); }
 #tr-photo figcaption { margin-top: 4px; font-size: 11px; color: var(--ink-2); }
@@ -143,7 +161,8 @@ h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
   .tiles { grid-template-columns: repeat(4, 1fr); gap: 4px; }
   .tile b { font-size: 15px; } .tile span { font-size: 9px; }
   #side { top: auto; bottom: 226px; left: 12px; width: auto; max-height: 30%; padding: 10px 12px; }
-  #side:has(#train[hidden]) { display: none; }
+  #side:has(#train[hidden]):has(#board[hidden]) { display: none; }
+  #bd-table th:nth-child(2), #bd-table td:nth-child(2) { white-space: nowrap; }
   #tr-stops { display: none; }
   #tr-status { margin: 0; }
   .modes { margin: 8px 0; }

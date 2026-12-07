@@ -23,6 +23,9 @@
   Ausserhalb dieser Gebiete zeigt die Karte die einfacheren Gebäude aus den swisstopo-Kartenkacheln.
 - Tageslicht nach Sonnenstand (live: jetzt, Replay: Uhrzeit des Tages) mit Dämmerung und Nachtlook, Fenster leuchten nachts.
 - «Mitfahren» ist eine Führerstandskamera: Augenhöhe auf der Zugspitze, Blick entlang der Strecke.
+- Suche oben links: Haltestellen (auch «Genf», «Freiburg» usw.), Linien («IC1», «9») und Zugnummern («IC 716»).
+  Fährt der Zug noch nicht, springt der Replay zu seiner Abfahrt bzw. Live öffnet die Tafel am Startbahnhof.
+- Abfahrtstafel: Klick auf eine Haltestelle zeigt die nächsten Abfahrten mit Verspätung, Ziel, Gleis und Störungen.
 - Zeitleiste mit Tagesverlauf der Verspätungen; Wiedergabe von 1× bis 300×.
 
 ## Starten

@@ -794,6 +794,7 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
     main = pack([t for t in trips if not t.get("m")])
     main.update({"date": date, "source": "© opentransportdata.swiss – " + ("Fahrplan" if gtfs_dir else "Ist-Daten"),
                  "cell": CELL, "chunks": {k: len(v) for k, v in sorted(cells.items())}, "quays": quays,
+                 "quayTracks": [track for _, track in quay_meta],
                  "approaches": approaches})
     dump(main, OUT / f"{prefix}-{date}.json")
     chunk_dir = OUT / f"{prefix}-{date}-local"
@@ -802,6 +803,16 @@ def build(ist_csv: Path | None, gpkg: Path, stops_csv: Path, formation_csv: Path
     chunk_dir.mkdir(parents=True)
     for key, subset in cells.items():
         dump(pack(subset), chunk_dir / f"{key}.json")
+
+    # Haltestellenverzeichnis für die Suche: Nummer, Name, Lage, Verkehrsmittel (Bits: 1 Zug, 2 Tram, 4 Bus)
+    places: dict[int, list] = {}
+    for t in trips:
+        bit = 1 << t.get("m", 0)
+        for i in t["s"]:
+            st = stops[i]
+            entry = places.setdefault(st["id"], [st["id"], st["n"], st["p"][0], st["p"][1], 0])
+            entry[4] |= bit
+    dump(sorted(places.values(), key=lambda e: e[1]), OUT / f"{prefix}-{date}-stations.json")
     size = sum(f.stat().st_size for f in chunk_dir.iterdir())
     print(f"  {len(cells)} Kacheln mit Trams und Bussen: {size / 1e6:.1f} MB, "
           f"grösste {max(f.stat().st_size for f in chunk_dir.iterdir()) / 1e6:.1f} MB")

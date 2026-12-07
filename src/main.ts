@@ -362,9 +362,11 @@ function select(index: number, m: Mode = mode) {
   selected = index;
   stopKey = '';
   $('train').hidden = index < 0;
-  $('top').hidden = index >= 0;
+  if (index >= 0) boardStop = null;
+  $('board').hidden = index >= 0 || boardStop == null;
+  $('top').hidden = index >= 0 || boardStop != null;
   if (index >= 0) loadFormation(day.trips[index]);
-  $('alerts').hidden = index >= 0 || !alerts.length;
+  $('alerts').hidden = index >= 0 || boardStop != null || !alerts.length;
   if (index < 0) { src('oev-ghost')?.setData(empty); src('oev-selected')?.setData(empty); }
   setMode(index < 0 ? 'free' : m);
   renderPanels();
@@ -660,7 +662,7 @@ function wireUi() {
   });
   addEventListener('keydown', (e) => {
     if (e.code === 'Space') { e.preventDefault(); $('play').click(); }
-    if (e.code === 'Escape') select(-1);
+    if (e.code === 'Escape') { select(-1); closeBoard(); }
   });
 
   map.on('click', 'oev-alerts', (e) => {
@@ -691,6 +693,22 @@ function wireUi() {
     map.flyTo({ center: stop.p, zoom: Math.max(map.getZoom(), 13.5), duration: 1800 });
     showAlerts(stop.id, stop.p);
   });
+  for (const layer of ['oev-stops', 'oev-stops-local']) {
+    map.on('click', layer, (e) => {
+      // Fahrzeuge und Störungsmarker haben Vorrang
+      if (map.queryRenderedFeatures(e.point, { layers: ['oev-trains', 'oev-alerts'].filter((l) => map.getLayer(l)) }).length) return;
+      const id = e.features?.[0]?.properties?.id;
+      if (id != null) openBoard(Number(id));
+    });
+    map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
+  }
+  $('bd-close').addEventListener('click', () => closeBoard());
+  $('bd-table').addEventListener('click', (e) => {
+    const tr = (e.target as HTMLElement).closest<HTMLElement>('tr[data-id]');
+    if (tr) select(indexOfTrip(tr.dataset.id!), 'follow');
+  });
+  wireSearch();
   map.on('click', 'oev-trains', (e) => {
     const id = e.features?.[0]?.properties?.id;
     if (id != null) select(indexOfTrip(String(id)), mode === 'free' ? 'free' : mode);
@@ -703,6 +721,196 @@ function wireUi() {
 }
 
 let liveClock = () => simT;
+
+// ------------------------------------------------------------- Haltestellen
+
+/** Haltestellenverzeichnis für die Suche: [Nummer, Name, lon, lat, Verkehrsmittel-Bits] */
+let places: [number, string, number, number, number][] = [];
+let boardStop: number | null = null;
+let boardKey = '';
+let boardIndex: { trip: Trip; i: number }[] = [];
+
+const stopFeatures = (): GeoJSON.Feature[] => day.stops.map((s) => ({
+  type: 'Feature', properties: { n: s.n, m: s.m ?? 0, id: s.id }, geometry: { type: 'Point', coordinates: s.p },
+}));
+
+function openBoard(stopId: number) {
+  if (selected >= 0) select(-1);
+  boardStop = stopId;
+  boardKey = '';
+  alertPopup?.remove();
+  $('board').hidden = false;
+  $('top').hidden = true;
+  $('alerts').hidden = true;
+  renderBoard();
+}
+
+function closeBoard() {
+  boardStop = null;
+  $('board').hidden = true;
+  $('top').hidden = selected >= 0;
+  $('alerts').hidden = selected >= 0 || !alerts.length;
+}
+
+/** Abfahrtstafel: die nächsten Abfahrten an der Haltestelle mit Ist-Zeit, Verspätung, Ziel und Gleis. */
+function renderBoard() {
+  if (boardStop == null || !day) return;
+  // Abfahrten der Haltestelle einmal sammeln; neu, wenn Kacheln dazukommen oder wegfallen
+  const key = `${boardStop}|${day.trips.length}`;
+  if (key !== boardKey) {
+    boardKey = key;
+    boardIndex = [];
+    for (const trip of day.trips) {
+      for (let i = 0; i < trip.s.length - 1; i++) {
+        if (day.stops[trip.s[i]].id === boardStop) boardIndex.push({ trip, i });
+      }
+    }
+  }
+  const place = places.find((p) => p[0] === boardStop);
+  const name = place?.[1] ?? day.stops.find((s) => s.id === boardStop)?.n ?? '';
+  $('bd-name').textContent = name;
+  const rows = boardIndex
+    .filter(({ trip, i }) => (trip.x ? trip.pd[i] : trip.ad[i]) >= simT - 30)
+    .sort((a, b) => a.trip.pd[a.i] - b.trip.pd[b.i]) // wie auf der Anzeigetafel: nach Fahrplanzeit
+    .slice(0, 16);
+  $('bd-meta').textContent = boardIndex.length
+    ? `${clock(simT)} · ${rows.length ? 'nächste Abfahrten' : 'heute keine weiteren Abfahrten'}`
+    : 'Keine Abfahrten geladen (für Trams und Busse hineinzoomen)';
+  const body = document.querySelector('#bd-table tbody')!;
+  body.innerHTML = rows.map(({ trip, i }) => {
+    const d = trip.rt ? trip.ad[i] - trip.pd[i] : null;
+    const dest = day.stops[trip.s[trip.s.length - 1]].n;
+    const q = trip.q?.[i] ?? -1;
+    const track = q >= 0 ? day.quayTracks[q] ?? '' : '';
+    const status = trip.x ? '<td class="gone">fällt aus</td>' : `<td class="delay">${dot(d)}${delayText(d)}</td>`;
+    return `<tr data-id="${esc(trip.id)}"><td>${clock(trip.pd[i])}</td>${status}`
+      + `<td><span class="badge">${esc(trip.l)}</span></td><td class="dest">${esc(dest)}</td><td>${esc(track)}</td></tr>`;
+  }).join('');
+  const list = alertsByStop.get(boardStop) ?? [];
+  $('bd-alerts').innerHTML = list.filter((a) => !a.planned).slice(0, 3)
+    .map((a) => `<small class="warn">⚠ ${esc(a.title)}</small>`).join('');
+}
+
+// ------------------------------------------------------------------- Suche
+
+const fold = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+let foldedPlaces: string[] = [];
+
+interface Hit { label: string; note: string; run: () => void }
+
+// Deutsche Namen für Orte, die im Fahrplan anders heissen
+const ALIASES: Record<string, string> = {
+  genf: 'geneve', neuenburg: 'neuchatel', freiburg: 'fribourg', sitten: 'sion', siders: 'sierre', pruntrut: 'porrentruy',
+  delsberg: 'delemont', milan: 'milano', mailand: 'milano', bellenz: 'bellinzona', lauis: 'lugano', iferten: 'yverdon',
+  murten: 'murten', 'st gallen': 'st gallen', 'st moritz': 'st moritz',
+};
+
+function searchHits(query: string): Hit[] {
+  let q = fold(query);
+  for (const [de, local] of Object.entries(ALIASES)) if (q.startsWith(de)) { q = local + q.slice(de.length); break; }
+  if (!q) return [];
+  const hits: Hit[] = [];
+  // Zugnummer oder Linie unter den gerade fahrenden Fahrzeugen
+  const raw = query.trim().toLowerCase();
+  const number = raw.replace(/\s+/g, '').replace(/^(zug|ic|ir|re|s|ec|ice|tgv)/, '');
+  if (/^\d{2,6}$/.test(number)) {
+    const running = trains.find((s) => s.trip.nr === number && !s.trip.m);
+    const trip = running?.trip ?? day.trips.find((t) => t.nr === number && !t.m && !t.x);
+    if (trip) {
+      const dest = day.stops[trip.s[trip.s.length - 1]].n;
+      const when = running ? 'unterwegs' : `ab ${clock(trip.pd[0])}`;
+      hits.push({
+        label: `${trip.l} · Zug ${trip.nr}`, note: `nach ${dest} · ${when}`,
+        run: () => {
+          if (running) return select(running.index, 'follow');
+          if (!live) { simT = trip.start + 40; select(day.trips.indexOf(trip), 'follow'); return; } // Replay: zur Abfahrt springen
+          const first = day.stops[trip.s[0]];
+          map.flyTo({ center: first.p, zoom: 15, duration: 1600 });
+          openBoard(first.id); // Live: Zug fährt noch nicht, Abfahrtstafel am Startbahnhof
+        },
+      });
+    }
+  }
+  const lines = new Map<string, TrainState[]>();
+  for (const s of trains) if (fold(s.trip.l) === q) lines.set(`${s.trip.l}|${s.trip.o}`, [...(lines.get(`${s.trip.l}|${s.trip.o}`) ?? []), s]);
+  const c = map.getCenter();
+  for (const [key, list] of [...lines].slice(0, 4)) {
+    const near = list.reduce((a, b) => (Math.hypot(a.lon - c.lng, a.lat - c.lat) <= Math.hypot(b.lon - c.lng, b.lat - c.lat) ? a : b));
+    const [line, op] = key.split('|');
+    hits.push({ label: `Linie ${line}`, note: `${list.length} unterwegs · ${op}`, run: () => select(near.index, 'follow') });
+  }
+  // Haltestellen: genauer Name, dann Namensanfang, dann Wortanfang, dann enthaltener Text;
+  // innerhalb gleicher Güte Bahnhöfe vor Tram- und Bushaltestellen und kürzere Namen zuerst
+  const scored: [number, number][] = [];
+  for (let k = 0; k < foldedPlaces.length; k++) {
+    const f = foldedPlaces[k];
+    const rank = f === q ? 0 : f.startsWith(q + ' ') ? 1 : f.startsWith(q) ? 2 : f.includes(` ${q}`) ? 3 : f.includes(q) ? 4 : -1;
+    if (rank < 0) continue;
+    scored.push([k, rank * 1000 + (places[k][4] & 1 ? 0 : 200) + Math.min(199, f.length)]);
+  }
+  scored.sort((a, b) => a[1] - b[1]);
+  for (const [k] of scored.slice(0, 8)) {
+    const [id, name, lon, lat, bits] = places[k];
+    const modes = [bits & 1 ? 'Zug' : '', bits & 2 ? 'Tram' : '', bits & 4 ? 'Bus' : ''].filter(Boolean).join(' · ');
+    hits.push({
+      label: name, note: modes,
+      run: () => {
+        if (mode !== 'free') setMode('free');
+        map.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 15), duration: 1600 });
+        openBoard(id);
+      },
+    });
+  }
+  return hits;
+}
+
+function wireSearch() {
+  const input = $<HTMLInputElement>('search'), list = $('search-results');
+  let hits: Hit[] = [], active = 0;
+  const show = () => {
+    hits = searchHits(input.value);
+    active = 0;
+    list.hidden = !hits.length;
+    list.innerHTML = hits.map((h, k) => `<li role="option" data-k="${k}" aria-selected="${k === active}">${esc(h.label)}<small>${esc(h.note)}</small></li>`).join('');
+  };
+  const pick = (k: number) => {
+    const h = hits[k];
+    if (!h) return;
+    list.hidden = true;
+    input.value = h.label;
+    input.blur();
+    h.run();
+  };
+  input.addEventListener('input', show);
+  input.addEventListener('focus', show);
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation(); // Leertaste und Escape nicht an die Karte
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      active = (active + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % Math.max(1, hits.length);
+      list.querySelectorAll('li').forEach((li, k) => li.setAttribute('aria-selected', String(k === active)));
+    } else if (e.key === 'Enter') { e.preventDefault(); pick(active); }
+    else if (e.key === 'Escape') { list.hidden = true; input.blur(); }
+  });
+  list.addEventListener('mousedown', (e) => {
+    const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-k]');
+    if (li) { e.preventDefault(); pick(Number(li.dataset.k)); }
+  });
+  input.addEventListener('blur', () => { setTimeout(() => { list.hidden = true; }, 150); });
+}
+
+async function loadPlaces(date: string, kind: string) {
+  try {
+    const r = await fetch(`data/${kind}-${date}-stations.json`);
+    if (r.ok && (r.headers.get('content-type') ?? '').includes('json')) places = await r.json();
+  } catch { /* ohne Verzeichnis: Suche nur über geladene Haltestellen */ }
+  if (!places.length) {
+    const seen = new Map<number, [number, string, number, number, number]>();
+    for (const s of day.stops) if (!seen.has(s.id)) seen.set(s.id, [s.id, s.n, s.p[0], s.p[1], 1 << (s.m ?? 0)]);
+    places = [...seen.values()].sort((a, b) => a[1].localeCompare(b[1]));
+  }
+  foldedPlaces = places.map((p) => fold(p[1]));
+}
 let alertPopup: maplibregl.Popup | null = null;
 
 /** Meldungen einer Haltestelle als Sprechblase auf der Karte. */
@@ -749,12 +957,23 @@ async function loadVisibleChunks() {
   try {
     const added = (await Promise.all(keys.map((k) => day.loadChunk(k)))).flat();
     if (!added.length) return;
+    // Speicher begrenzen: weit entfernte Kacheln wieder freigeben (ausser der des gewählten Fahrzeugs)
+    if (day.loaded.size > 40) {
+      const c = map.getCenter();
+      const far = [...day.loaded].map((k) => {
+        const [i, j] = k.split('_').map(Number);
+        return { k, d: Math.hypot((i + 0.5) * cw - c.lng, ((j + 0.5) * ch - c.lat) * 1.4) };
+      }).sort((a, b) => b.d - a.d);
+      for (const { k } of far.slice(0, day.loaded.size - 30)) {
+        if (selectedTrip?.k !== k) day.unloadChunk(k);
+      }
+    }
     // Indizes haben sich durch das Einsortieren verschoben
     if (selectedTrip) selected = day.trips.indexOf(selectedTrip);
     if (lastLive) applyLive(day, lastLive);
     src('oev-stops')?.setData({
       type: 'FeatureCollection',
-      features: day.stops.map((s) => ({ type: 'Feature', properties: { n: s.n, m: s.m ?? 0 }, geometry: { type: 'Point', coordinates: s.p } })),
+      features: stopFeatures(),
     });
     if (alerts.length) drawAlertMarkers();
   } finally {
@@ -841,6 +1060,7 @@ async function start() {
   live = !!first;
   const date = live ? index.live! : params.get('day') ?? index.days[index.days.length - 1];
   day = await loadDay(date, network.raw, live ? 'schedule' : 'day');
+  loadPlaces(date, live ? 'schedule' : 'day');
   if (first) applyLive(day, first);
   lastLive = first;
   document.querySelectorAll<HTMLElement>('.runmode button').forEach((b) => {
@@ -858,7 +1078,7 @@ async function start() {
 
   const stops: GeoJSON.FeatureCollection = {
     type: 'FeatureCollection',
-    features: day.stops.map((s) => ({ type: 'Feature', properties: { n: s.n, m: s.m ?? 0 }, geometry: { type: 'Point', coordinates: s.p } })),
+    features: stopFeatures(),
   };
   addOverlay(network, stops);
 
@@ -922,7 +1142,7 @@ async function start() {
     const hx = String(Math.min(1000, ((simT - chartMin) / (chartMax - chartMin)) * 1000));
     head.setAttribute('x1', hx);
     head.setAttribute('x2', hx);
-    if (nowMs - lastUi > 250) { lastUi = nowMs; renderPanels(); }
+    if (nowMs - lastUi > 250) { lastUi = nowMs; renderPanels(); renderBoard(); }
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);

@@ -11,6 +11,11 @@
   <header class="panel" id="head">
     <h1>ÖV-Simulator <span>ganze Schweiz</span></h1>
     <p id="subtitle">Daten werden geladen …</p>
+    <div class="search">
+      <input id="search" type="search" placeholder="Haltestelle, Linie oder Zugnummer" autocomplete="off"
+        aria-label="Suche nach Haltestelle, Linie oder Zugnummer">
+      <ol id="search-results" hidden></ol>
+    </div>
     <p id="loading" hidden>Trams und Busse dieser Gegend werden geladen …</p>
     <div class="tiles">
       <div class="tile"><b id="st-running">–</b><span>Fahrzeuge unterwegs</span></div>
@@ -43,6 +48,18 @@
     <section id="alerts" hidden>
       <h2>Störungen und Hinweise</h2>
       <ol id="alert-list"></ol>
+    </section>
+    <section id="board" hidden>
+      <div class="train-head">
+        <span class="badge">Abfahrt</span>
+        <div><b id="bd-name"></b><small id="bd-meta"></small></div>
+        <button id="bd-close" title="Schliessen" aria-label="Schliessen">✕</button>
+      </div>
+      <div id="bd-alerts"></div>
+      <table id="bd-table">
+        <thead><tr><th>Zeit</th><th></th><th>Linie</th><th>Ziel</th><th>Gleis</th></tr></thead>
+        <tbody></tbody>
+      </table>
     </section>
     <section id="train" hidden>
       <div class="train-head">
