@@ -8,8 +8,53 @@
 <body>
   <div id="map"></div>
 
+  <div id="splash" role="status" aria-live="polite">
+    <div class="splash-card">
+      <div class="spinner" aria-hidden="true"></div>
+      <b>ÖV-Simulator</b>
+      <span id="splash-step">Karte wird geladen …</span>
+    </div>
+  </div>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+
+  <dialog id="info" aria-labelledby="info-title">
+    <div class="info-head">
+      <h2 id="info-title">Über den ÖV-Simulator</h2>
+      <button id="info-close" aria-label="Schliessen">✕</button>
+    </div>
+    <p>Der gesamte öffentliche Verkehr der Schweiz auf einer 3D-Karte: Züge, Trams und Busse mit gemessenen
+      Verspätungen, live oder als Wiedergabe eines vergangenen Tages. Die Positionen zwischen den Halten sind
+      berechnet, da die offenen Daten keine Fahrzeugpositionen enthalten.</p>
+    <h3>Bedienung</h3>
+    <ul>
+      <li>Fahrzeug anklicken: Halte, Verspätungen, Wagenreihung; «Verfolgen» oder «Mitfahren» im Führerstand.</li>
+      <li>Haltestelle anklicken: Abfahrtstafel mit Gleis und Verspätung.</li>
+      <li>Gelber Punkt mit «!»: Störung; blasser Punkt: geplante Einschränkung.</li>
+      <li>Trams und Busse erscheinen beim Hineinzoomen; Gebäude mit echten Dächern in den grossen Städten.</li>
+    </ul>
+    <h3>Tastenkürzel</h3>
+    <dl class="keys">
+      <dt><kbd>/</kbd></dt><dd>Suche</dd>
+      <dt><kbd>Leertaste</kbd></dt><dd>Wiedergabe anhalten und fortsetzen</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Auswahl schliessen</dd>
+      <dt><kbd>?</kbd></dt><dd>dieses Fenster</dd>
+    </dl>
+    <h3>Daten</h3>
+    <p id="info-data"></p>
+    <ul class="sources">
+      <li>Fahrplan, Ist-Daten, Echtzeit, Störungen, Wagenreihung: <a href="https://opentransportdata.swiss" target="_blank" rel="noopener">opentransportdata.swiss</a></li>
+      <li>Perrons, Jahresformation: <a href="https://data.sbb.ch" target="_blank" rel="noopener">SBB Open Data</a></li>
+      <li>Schienennetz: BAV · Karte, Gelände, Gebäude, Strassen, Gleise: <a href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener">swisstopo</a> · Höhenmodell: Mapterhorn</li>
+      <li>Fahrzeugfotos: Wikimedia Commons, Urheber im jeweiligen Bildnachweis</li>
+    </ul>
+  </dialog>
+
   <header class="panel" id="head">
-    <h1>ÖV-Simulator <span>ganze Schweiz</span></h1>
+    <div class="head-row">
+      <h1>ÖV-Simulator <span>ganze Schweiz</span></h1>
+      <button id="share" class="icon" title="Link auf diese Ansicht kopieren" aria-label="Link kopieren">⧉</button>
+      <button id="info-open" class="icon" title="Hilfe und Datenquellen (?)" aria-label="Hilfe und Datenquellen">?</button>
+    </div>
     <p id="subtitle">Daten werden geladen …</p>
     <div class="search">
       <input id="search" type="search" placeholder="Haltestelle, Linie oder Zugnummer" autocomplete="off"

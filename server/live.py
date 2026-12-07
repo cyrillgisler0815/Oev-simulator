@@ -37,6 +37,24 @@ from google.transit import gtfs_realtime_pb2 as pb
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
+
+
+def load_env_file(path: Path) -> None:
+    """Einstellungen aus .env (Zeilen NAME=Wert); bereits gesetzte Umgebungsvariablen haben Vorrang."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        name = name.strip().removeprefix("export ").strip()
+        value = value.strip().strip('"').strip("'")
+        if name and value and name not in os.environ:
+            os.environ[name] = value
+
+
+load_env_file(ROOT / ".env")
 # Daten immer direkt aus public/data: nach einer neuen Aufbereitung ist kein erneutes "npm run build" nötig
 DATA = ROOT / "public" / "data"
 RT_URL = "https://api.opentransportdata.swiss/la/gtfs-rt"
@@ -306,7 +324,12 @@ def poll(endpoint: str, seconds: int, produce) -> None:
         except Exception as err:
             with LOCK:
                 STATE[endpoint]["error"] = f"{type(err).__name__}: {err}"
-            print(f"{time.strftime('%H:%M:%S')} Fehler {endpoint}: {err}", file=sys.stderr, flush=True)
+            text = str(err)
+            if isinstance(err, urllib.error.HTTPError) and err.code in (401, 403):
+                name = "OEV_SA_KEY" if endpoint == "/api/alerts" else "OEV_API_KEY"
+                text = (f"Token abgelehnt (HTTP {err.code}). Ist {name} richtig und im API-Manager "
+                        f"für diese Schnittstelle abonniert?")
+            print(f"{time.strftime('%H:%M:%S')} Fehler {endpoint}: {text}", file=sys.stderr, flush=True)
         time.sleep(seconds)
 
 
@@ -410,17 +433,49 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+def check_setup() -> bool:
+    """Klare Meldungen statt Folgefehlern: was fehlt, und wie man es behebt."""
+    ok = True
+    if not (DIST / "index.html").exists():
+        print("Fehler: Die App ist nicht gebaut. Bitte 'npm install && npm run build' ausführen "
+              "(oder 'npm start', das baut automatisch).", file=sys.stderr)
+        ok = False
+    if not (DATA / "index.json").exists():
+        print("Fehler: Es gibt noch keine Fahrplandaten. Bitte 'python3 pipeline/build_data.py --gtfs <Ordner>' "
+              "ausführen (siehe README).", file=sys.stderr)
+        ok = False
+    else:
+        index = json.loads((DATA / "index.json").read_text())
+        if not index.get("live") and not os.environ.get("OEV_GTFS_DIR"):
+            print("Hinweis: Kein Tagesfahrplan vorhanden, die App zeigt nur das Replay. "
+                  "Für Live 'build_data.py --gtfs …' ausführen oder OEV_GTFS_DIR setzen.", flush=True)
+    for name, purpose in (("OEV_API_KEY", "Live-Verspätungen"), ("OEV_SA_KEY", "Störungsmeldungen"),
+                          ("OEV_FORMATION_KEY", "Wagenreihung")):
+        state = "gesetzt" if os.environ.get(name) else "fehlt (optional)" if name != "OEV_API_KEY" else "FEHLT"
+        print(f"  {purpose:<18} {name:<18} {state}", flush=True)
+    return ok
+
+
 def main() -> None:
-    if not KEY:
-        print("Hinweis: OEV_API_KEY ist nicht gesetzt.", file=sys.stderr)
+    print("ÖV-Simulator – Live-Server", flush=True)
+    if not check_setup():
+        sys.exit(1)
     threading.Thread(target=poll, args=("/api/live", POLL_SECONDS, live_payload), daemon=True).start()
     if SA_KEY:
         threading.Thread(target=poll, args=("/api/alerts", ALERT_POLL_SECONDS, alert_payload), daemon=True).start()
     else:
         STATE["/api/alerts"]["error"] = "OEV_SA_KEY ist nicht gesetzt"
     port = int(os.environ.get("PORT", "8787"))
-    print(f"ÖV-Simulator läuft auf http://localhost:{port}", flush=True)
-    http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    try:
+        server = http.server.ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    except OSError:
+        print(f"Fehler: Port {port} ist belegt. Läuft der Server schon? Sonst mit PORT=8788 starten.", file=sys.stderr)
+        sys.exit(1)
+    print(f"Bereit: http://localhost:{port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Beendet.")
 
 
 if __name__ == "__main__":

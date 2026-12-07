@@ -370,6 +370,7 @@ function select(index: number, m: Mode = mode) {
   if (index < 0) { src('oev-ghost')?.setData(empty); src('oev-selected')?.setData(empty); }
   setMode(index < 0 ? 'free' : m);
   renderPanels();
+  writeHash();
 }
 
 function updateMap(dtReal: number) {
@@ -661,9 +662,24 @@ function wireUi() {
     if (li) select(indexOfTrip(li.dataset.id!), 'follow');
   });
   addEventListener('keydown', (e) => {
+    if ((e.target as HTMLElement).closest?.('input, dialog')) return;
     if (e.code === 'Space') { e.preventDefault(); $('play').click(); }
     if (e.code === 'Escape') { select(-1); closeBoard(); }
+    if (e.key === '/') { e.preventDefault(); $<HTMLInputElement>('search').focus(); }
+    if (e.key === '?') { e.preventDefault(); openInfo(); }
   });
+  $('info-open').addEventListener('click', openInfo);
+  $('info-close').addEventListener('click', () => $<HTMLDialogElement>('info').close());
+  $('share').addEventListener('click', async () => {
+    writeHash();
+    try {
+      await navigator.clipboard.writeText(location.href);
+      toast('Link auf diese Ansicht kopiert');
+    } catch {
+      toast('Link steht in der Adresszeile');
+    }
+  });
+  map.on('moveend', () => writeHash());
 
   map.on('click', 'oev-alerts', (e) => {
     const f = e.features?.[0];
@@ -722,6 +738,66 @@ function wireUi() {
 
 let liveClock = () => simT;
 
+// ------------------------------------------------------- Hilfe, Links, Meldungen
+
+function toast(text: string) {
+  const el = $('toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout((toast as any).timer);
+  (toast as any).timer = setTimeout(() => { el.hidden = true; }, 2600);
+}
+
+function openInfo() {
+  const [y, m, d] = day.date.split('-');
+  $('info-data').textContent = live
+    ? `Fahrplan vom ${d}.${m}.${y}, Verspätungen live (alle 30 s), Störungen alle 5 Minuten.`
+    : `Wiedergabe der gemessenen Fahrten vom ${d}.${m}.${y}.`;
+  $<HTMLDialogElement>('info').showModal();
+}
+
+function splash(step: string, error = false) {
+  $('splash-step').textContent = step;
+  $('splash').classList.toggle('error', error);
+}
+
+/**
+ * Teilbarer Link: Ansicht und Auswahl im Adress-Anker, z. B.
+ * #8.54000,47.37800,14.5,55,20 (Länge, Breite, Zoom, Neigung, Richtung) und &h=8503000 (Haltestelle) oder &f=<Fahrt>.
+ */
+let hashReady = false;
+function writeHash() {
+  if (!hashReady || !day) return;
+  const c = map.getCenter();
+  let h = `#${c.lng.toFixed(5)},${c.lat.toFixed(5)},${map.getZoom().toFixed(1)},${map.getPitch().toFixed(0)},${map.getBearing().toFixed(0)}`;
+  if (selected >= 0 && day.trips[selected]) h += `&f=${encodeURIComponent(day.trips[selected].id)}`;
+  else if (boardStop != null) h += `&h=${boardStop}`;
+  history.replaceState(null, '', h);
+}
+
+/** Ansicht und Auswahl aus dem Adress-Anker übernehmen (beim Start). */
+async function readHash() {
+  const raw = location.hash.slice(1);
+  if (!raw) return;
+  const [view, ...rest] = raw.split('&');
+  const v = view.split(',').map(Number);
+  if (v.length >= 3 && v.every((x) => Number.isFinite(x))) {
+    map.jumpTo({ center: [v[0], v[1]], zoom: v[2], pitch: v[3] ?? 0, bearing: v[4] ?? 0 });
+  }
+  const opts = new Map(rest.map((p) => p.split('=') as [string, string]));
+  if (opts.has('h')) openBoard(Number(opts.get('h')));
+  const tripId = opts.get('f') && decodeURIComponent(opts.get('f')!);
+  if (tripId) {
+    // Trams und Busse stehen erst nach dem Nachladen der Kacheln zur Verfügung
+    for (let k = 0; k < 40 && !day.byId.has(tripId); k++) await new Promise((r) => setTimeout(r, 250));
+    const t = day.byId.get(tripId);
+    if (t) {
+      if (!live && (simT < t.start || simT > t.end)) simT = t.start + 40;
+      select(day.trips.indexOf(t), 'follow');
+    }
+  }
+}
+
 // ------------------------------------------------------------- Haltestellen
 
 /** Haltestellenverzeichnis für die Suche: [Nummer, Name, lon, lat, Verkehrsmittel-Bits] */
@@ -743,6 +819,7 @@ function openBoard(stopId: number) {
   $('top').hidden = true;
   $('alerts').hidden = true;
   renderBoard();
+  writeHash();
 }
 
 function closeBoard() {
@@ -750,6 +827,7 @@ function closeBoard() {
   $('board').hidden = true;
   $('top').hidden = selected >= 0;
   $('alerts').hidden = selected >= 0 || !alerts.length;
+  writeHash();
 }
 
 /** Abfahrtstafel: die nächsten Abfahrten an der Haltestelle mit Ist-Zeit, Verspätung, Ziel und Gleis. */
@@ -1049,6 +1127,7 @@ function liveSubtitle(p: LivePayload): string {
 }
 
 async function start() {
+  splash('Netz, Karte und Fahrplan werden geladen …');
   const [network, index] = await Promise.all([
     loadNetwork(),
     fetch('data/index.json').then((r) => r.json()) as Promise<{ days: string[]; live?: string }>,
@@ -1059,6 +1138,7 @@ async function start() {
   const first = params.get('mode') === 'replay' ? null : probe;
   live = !!first;
   const date = live ? index.live! : params.get('day') ?? index.days[index.days.length - 1];
+  splash(live ? 'Fahrplan von heute wird geladen …' : 'Gemessene Fahrten werden geladen …');
   day = await loadDay(date, network.raw, live ? 'schedule' : 'day');
   loadPlaces(date, live ? 'schedule' : 'day');
   if (first) applyLive(day, first);
@@ -1151,7 +1231,17 @@ async function start() {
   Object.assign(window, { oev: { map, day, live, layer: trainLayer, buildings: buildingLayer, trainLine: (s: TrainState) => trainLine(day, s, vehicle3d(s.trip).spec.length), updateLook, getLook: () => look, select, setMode, setSpeed, setTime: (t: number) => { simT = t; }, trains: () => trains } });
 }
 
-start().catch((err) => {
+start().then(async () => {
+  $('splash').classList.add('done');
+  setTimeout(() => $('splash').remove(), 500);
+  await readHash();
+  hashReady = true;
+  writeHash();
+}).catch((err) => {
   console.error(err);
+  const missing = /index\.json|Unexpected token|JSON/.test(String(err?.message));
+  splash(missing
+    ? 'Es sind noch keine Fahrplandaten vorhanden. Bitte die Aufbereitung ausführen (siehe README).'
+    : `Fehler beim Laden: ${err.message}`, true);
   $('subtitle').textContent = `Fehler beim Laden: ${err.message}`;
 });
